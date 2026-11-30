@@ -773,6 +773,18 @@ class MambaAttnBackendBase(AttentionBackend):
         )
         self._cuda_graph_verify_width = draft_token_num
 
+    def _fill_verify_query_start_loc(self, *, out: torch.Tensor, width: int) -> None:
+        """Query starts of a target verify at ``width`` tokens per request, into
+        ``out``. A speculative graph variant verifies fewer than the static width."""
+        if width == self._cuda_graph_verify_width:
+            out.copy_(self.cached_cuda_graph_verify_query_start_loc[: out.shape[0]])
+        else:
+            torch.mul(
+                self.cached_cuda_graph_decode_query_start_loc[: out.shape[0]],
+                width,
+                out=out,
+            )
+
     def init_cpu_graph_state(self, max_bs: int, max_num_tokens: int):
         assert max_num_tokens % max_bs == 0, (
             f"max_num_tokens={max_num_tokens} must be divisible by max_bs={max_bs}"
@@ -1003,13 +1015,11 @@ class MambaAttnBackendBase(AttentionBackend):
                     bs - num_padding
                 )
         elif forward_mode.is_target_verify():
-            verify_query_start_loc = self.cached_cuda_graph_verify_query_start_loc
-            width = getattr(spec_info, "draft_token_num", self._cuda_graph_verify_width)
-            if width != self._cuda_graph_verify_width:
-                # A speculative graph variant: strided by its own verify width.
-                verify_query_start_loc = (
-                    verify_query_start_loc // self._cuda_graph_verify_width * width
-                )
+            verify_width = (
+                self._cuda_graph_verify_width
+                if spec_info is None
+                else spec_info.draft_token_num
+            )
             if ragged_verify_layout is not None:
                 # Mamba kernels index dense [bs, N] scratch, so they need the
                 # capped variant (see padded_to_bucket). Padding rows carry
@@ -1022,15 +1032,16 @@ class MambaAttnBackendBase(AttentionBackend):
                     ragged_verify_layout.qo_indptr_device
                 )
             elif num_padding == 0:
-                self.query_start_loc_list[bs - 1].copy_(
-                    verify_query_start_loc[: bs + 1]
+                self._fill_verify_query_start_loc(
+                    out=self.query_start_loc_list[bs - 1], width=verify_width
                 )
             else:
-                self.query_start_loc_list[bs - 1][: bs - num_padding].copy_(
-                    verify_query_start_loc[: bs - num_padding]
+                self._fill_verify_query_start_loc(
+                    out=self.query_start_loc_list[bs - 1][: bs - num_padding],
+                    width=verify_width,
                 )
                 self.query_start_loc_list[bs - 1][bs - num_padding :].fill_(
-                    (bs - num_padding) * spec_info.draft_token_num
+                    (bs - num_padding) * verify_width
                 )
         else:
             raise ValueError(f"Invalid forward mode: {forward_mode=}")

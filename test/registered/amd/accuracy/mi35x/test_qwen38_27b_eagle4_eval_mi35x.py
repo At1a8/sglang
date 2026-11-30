@@ -31,7 +31,8 @@ choice is otherwise kept across starts under ``~/.cache/eagle-harness``.
 Not part of a CI suite: the plugin is not in the AMD image, and it comes under
 the Eagle 4 Source-Available License. To run it, install ``eagle-harness`` (or
 put its checkout on PYTHONPATH) and point EAGLE4_TARGET_MODEL and
-EAGLE4_DRAFT_MODEL at the checkpoints.
+EAGLE4_DRAFT_MODEL at the checkpoints. A hub id is downloaded only in CI;
+elsewhere it must be in the local hub cache already, or the test is skipped.
 
 Registry: nightly-test-1-gpu-amd-mi35x-qwen38-27b-eagle4 suite (disabled)
 """
@@ -45,6 +46,7 @@ import unittest
 from types import SimpleNamespace
 
 from huggingface_hub import snapshot_download
+from huggingface_hub.errors import LocalEntryNotFoundError
 
 from sglang.srt.utils import kill_process_tree
 from sglang.test.ci.ci_register import register_amd_ci
@@ -53,6 +55,7 @@ from sglang.test.run_eval import run_eval
 from sglang.test.test_utils import (
     DEFAULT_URL_FOR_TEST,
     CustomTestCase,
+    is_in_ci,
     popen_launch_server,
 )
 
@@ -123,8 +126,18 @@ SERVER_ENV = {"SGLANG_USE_AITER": "1"}
 
 def _local_checkpoint(model: str) -> str:
     """The plugin picks its packaged MI355X cost profile by the config.json of
-    both checkpoints, which it only reads from a local directory."""
-    return model if os.path.isdir(model) else snapshot_download(model)
+    both checkpoints, which it only reads from a local directory. Outside CI a
+    hub id resolves in the local cache only: the test starts no download of
+    tens of GB."""
+    if os.path.isdir(model):
+        return model
+    try:
+        return snapshot_download(model, local_files_only=not is_in_ci())
+    except LocalEntryNotFoundError as error:
+        raise unittest.SkipTest(
+            f"{model} is not in the local hub cache; point EAGLE4_TARGET_MODEL "
+            "and EAGLE4_DRAFT_MODEL at local checkpoints"
+        ) from error
 
 
 @unittest.skipIf(

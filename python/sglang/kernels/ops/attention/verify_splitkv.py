@@ -685,7 +685,9 @@ class VerifySplitKV:
         self.group = h_q // h_kv
         self.head_dim = head_dim
         self.v_head_dim = v_head_dim
-        self.l_ext = l_ext  # real draft tokens per seq (fixed == 4)
+        # Real verify tokens per seq: the chain's block, or a tree's nodes (at
+        # most TREE_MAX_L_EXT).
+        self.l_ext = l_ext
         self.tree = tree
         self.l_pad = tree_l_pad(l_ext) if tree else triton.next_power_of_2(l_ext)
         # The prefix and combine stages must size the splits alike.

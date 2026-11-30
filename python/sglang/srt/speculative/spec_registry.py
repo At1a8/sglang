@@ -121,7 +121,8 @@ class CustomSpecAlgo:
         return False
 
     def supports_mm_inputs(self) -> bool:
-        # False: multimodal requests are refused and the warmup stays on text.
+        # An algorithm that answers False has its multimodal requests refused
+        # and its warmup kept on text.
         return True
 
     def has_draft_kv(self) -> bool:
