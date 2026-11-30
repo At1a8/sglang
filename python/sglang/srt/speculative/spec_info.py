@@ -20,9 +20,17 @@ from sglang.srt.speculative.spec_registry import (
 )
 
 if TYPE_CHECKING:
+    from sglang.srt.layers.attention.linear.verify_extension import (
+        LinearAttnStateLayout,
+        LinearAttnVerifyExtension,
+    )
     from sglang.srt.managers.overlap_utils import FutureMap
     from sglang.srt.managers.schedule_batch import ScheduleBatch
     from sglang.srt.managers.tp_worker import TpModelWorker
+    from sglang.srt.model_executor.runner.decode_graph_variants import (
+        DecodeGraphRunnerInfo,
+        DecodeGraphVariants,
+    )
     from sglang.srt.server_args import ServerArgs
     from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
     from sglang.srt.speculative.ngram_worker import NGRAMWorker
@@ -170,6 +178,9 @@ class SpeculativeAlgorithm(Enum):
         # STANDALONE inherits the EAGLE V2 worker's verify path, barrier included.
         return self.is_eagle() or self.is_standalone() or self.is_dflash_family()
 
+    def supports_mm_inputs(self) -> bool:
+        return True
+
     def has_draft_kv(self) -> bool:
         """Whether the draft phase writes KV chains. NGRAM does not (its tree
         lives only in the verify mask), so per-decode KV sizing needs no
@@ -236,6 +247,17 @@ class SpeculativeAlgorithm(Enum):
 
     def need_topk(self) -> bool:
         return self.is_eagle() or self.is_standalone()
+
+    # Plugin hooks (see CustomSpecAlgo); the builtins have none.
+    def create_decode_graph_variants(
+        self, info: DecodeGraphRunnerInfo
+    ) -> Optional[DecodeGraphVariants]:
+        return None
+
+    def create_linear_attn_verify_extension(
+        self, state: LinearAttnStateLayout
+    ) -> Optional[LinearAttnVerifyExtension]:
+        return None
 
     def handle_server_args(self, server_args: ServerArgs) -> None:
         """Hook for per-algorithm server args mutation.
