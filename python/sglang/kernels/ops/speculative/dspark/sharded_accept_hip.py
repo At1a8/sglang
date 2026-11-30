@@ -146,7 +146,8 @@ def _fly_kernel(
     in_draft = slot < SLOTS - 1
     native = in_draft & (q_x > 0.0) & (tl.uint_to_uniform_float(u) * q_x < p_x)
     usable = in_draft & (q_x > 0.0) & (p_x > 0.0)
-    bit = tl.full([SLOTS_P2], 1, tl.int32) << slot
+    # Pad lanes shift by 0 (they carry no draft), so no lane shifts past bit 30.
+    bit = tl.full([SLOTS_P2], 1, tl.int32) << tl.where(in_draft, slot, 0)
     native_bits = tl.sum(tl.where(native, bit, 0), 0)
     usable_bits = tl.sum(tl.where(usable, bit, 0), 0)
     if HAS_CUTOFF:

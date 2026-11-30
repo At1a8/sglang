@@ -32,7 +32,7 @@ def resolve_fly_config(
             f"FLy requires 2 to {MAX_FLY_GAMMA} draft tokens per verify, "
             f"got gamma={gamma}."
         )
-    window = min(2, gamma - 1) if window_size is None else int(window_size)
+    window = min(2, gamma - 1) if window_size is None else window_size
     if not 1 <= window < gamma:
         raise ValueError(
             f"FLy window size must be in [1, gamma - 1] = [1, {gamma - 1}], "
@@ -49,6 +49,6 @@ def resolve_fly_config(
         )
     return FlyConfig(
         window_size=window,
-        entropy_threshold=float(entropy_threshold),
-        entropy_top_k=int(entropy_top_k),
+        entropy_threshold=entropy_threshold,
+        entropy_top_k=entropy_top_k,
     )

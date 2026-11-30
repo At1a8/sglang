@@ -103,18 +103,29 @@ def apply_fly_greedy(
     draft_rows = target_logits.reshape(bs, num_rows, vocab)[:, :gamma]
     valid = (drafts >= 0) & (drafts < vocab)
     draft_logit = draft_rows.gather(-1, drafts.clamp(0, vocab - 1)[..., None])[..., 0]
-    entropy = compute_fly_entropy(draft_rows, fly.entropy_top_k)
-    deferrable = (
-        _window_ok(native, fly.window_size, verify_lens)
+    eligible = (
+        ~native
+        & _window_ok(native, fly.window_size, verify_lens)
         & valid
         & (draft_logit > float("-inf"))
-        & (entropy >= fly.entropy_threshold)
     )
+    entropy = compute_fly_entropy(draft_rows[eligible], fly.entropy_top_k)
+    deferrable = _entropy_gate(eligible, entropy=entropy, fly=fly)
 
     deferred = _deferred_positions(native, deferrable)
     out = target.clone()
     out[:, :gamma] = torch.where(deferred, drafts.to(out.dtype), out[:, :gamma])
     return out.view_as(target_predict)
+
+
+def _entropy_gate(
+    eligible: torch.Tensor, *, entropy: torch.Tensor, fly: FlyConfig
+) -> torch.Tensor:
+    """``eligible`` [bs, gamma] narrowed to the positions whose ``entropy`` (one
+    value per eligible position) reaches the threshold."""
+    deferrable = torch.zeros_like(eligible)
+    deferrable[eligible] = entropy >= fly.entropy_threshold
+    return deferrable
 
 
 def _window_ok(
@@ -360,13 +371,13 @@ def apply_fly_sampling(
     q = draft_probs[:, :gamma].gather(-1, index)[..., 0].float()
     q_is_prob = valid & (q > 0) & (q <= 1)
     native = q_is_prob & (uniform_samples[:, :gamma] * q < p)
-    entropy = compute_fly_entropy_from_probs(target_probs[:, :gamma], fly.entropy_top_k)
-    deferrable = (
-        _window_ok(native, fly.window_size, verify_lens)
-        & q_is_prob
-        & (p > 0)
-        & (entropy >= fly.entropy_threshold)
+    eligible = (
+        ~native & _window_ok(native, fly.window_size, verify_lens) & q_is_prob & (p > 0)
     )
+    entropy = compute_fly_entropy_from_probs(
+        target_probs[:, :gamma][eligible], fly.entropy_top_k
+    )
+    deferrable = _entropy_gate(eligible, entropy=entropy, fly=fly)
     deferred = _deferred_positions(native, deferrable)
     out = uniform_samples.clone()
     out[:, :gamma] = torch.where(deferred, 0.0, out[:, :gamma])
