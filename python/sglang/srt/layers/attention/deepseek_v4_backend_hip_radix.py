@@ -3602,8 +3602,12 @@ class DeepseekV4HipRadixBackend(
             q_lens_cpu = tail.local_lens_cpu
             req_global, pos_global = tail.req_global, tail.pos_global
         else:
+            extend_lens_cpu = _as_int_list(forward_batch.extend_seq_lens_cpu)
+            # A graph capture gathers its bucket; the compressed state belongs to
+            # the live rows.
+            total = sum(extend_lens_cpu)
             q_lens_cpu = interleave_rows_per_request(
-                _as_int_list(forward_batch.extend_seq_lens_cpu),
+                extend_lens_cpu,
                 get_parallel().attn_cp_rank,
                 get_parallel().attn_cp_size,
             )

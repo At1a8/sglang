@@ -257,6 +257,10 @@ def validate_deepseek_v4_cp(server_args: ServerArgs) -> None:
             # TODO(At1a8): temporary work-around for the gfx950 aiter MXFP8 GEMM NaN
             # (its small-M group32 tile returns NaN for wqkv_a: N=1792, K=5120, M=5..8),
             # it can be safely removed later, once the aiter kernel is fixed
+            logger.warning(
+                "Setting SGLANG_CP_MIN_TOKENS_PER_RANK=16 by default for "
+                "DeepSeek-V4.1 prefill CP on ROCm/HIP; set it explicitly to override."
+            )
             envs.SGLANG_CP_MIN_TOKENS_PER_RANK.set(16)
 
     reject_dp_size_under_context_parallel(cfg, "DeepSeek-V4 context parallelism")

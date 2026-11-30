@@ -118,10 +118,13 @@ class TestDeepseekV41FlashCPEvalMI35x(CustomTestCase):
             acc = metrics["accuracy"]
 
             passed = acc >= ACCURACY_THRESHOLD
-            status = "✅ PASS" if passed else "❌ FAIL"
-            print(f"  accuracy={acc:.3f} threshold={ACCURACY_THRESHOLD} {status}")
+            print(
+                f"  accuracy={acc:.3f} threshold={ACCURACY_THRESHOLD} "
+                f"{'PASS' if passed else 'FAIL'}"
+            )
 
             if is_in_ci():
+                status = "✅ PASS" if passed else "❌ FAIL"
                 summary = "### DeepSeek-V4.1-Flash Model, prefill CP (MI35x)\n\n"
                 summary += "| Model | TP | CP | Accuracy | Threshold | Status |\n"
                 summary += "| ----- | -- | -- | -------- | --------- | ------ |\n"

@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import torch
 
+from sglang.srt.environ import envs
 from sglang.srt.layers.cp.base import (
     init_cp_strategy,
 )
@@ -663,6 +664,29 @@ class TestCPInterleaveStrategy(CustomTestCase):
             get_parallel().override(attn_cp_group=object()),
         ):
             yield
+
+    def test_min_tokens_per_rank_keeps_small_batches_unsharded(self):
+        """Tokens are dealt by global index, so the smallest shard holds
+        total // cp_size rows: a batch is sharded only when that reaches
+        SGLANG_CP_MIN_TOKENS_PER_RANK."""
+        strategy = InterleaveCPStrategy(cp_size=4)
+        cases = [
+            (0, [3], False),
+            (0, [4], True),
+            (16, [63], False),
+            (16, [64], True),
+            (16, [40, 23], False),
+            (16, [40, 24], True),
+        ]
+        for floor, extend_seq_lens, sharded in cases:
+            fb = SimpleNamespace(
+                forward_mode=_ExtendMode(), extend_seq_lens_cpu=extend_seq_lens
+            )
+            with (
+                self.subTest(floor=floor, extend_seq_lens=extend_seq_lens),
+                envs.SGLANG_CP_MIN_TOKENS_PER_RANK.override(floor),
+            ):
+                self.assertEqual(strategy.can_apply(sum(extend_seq_lens), fb), sharded)
 
     def test_interleave_shards_hidden_states_and_position_ids(self):
         cp_size = 4
