@@ -52,7 +52,6 @@ from sglang.srt.speculative.dflash_info import DFlashVerifyInput
 from sglang.srt.speculative.dflash_info_v2 import DFlashDraftInputV2
 from sglang.srt.speculative.dflash_utils import (
     compute_dflash_sampling_correct_drafts_and_bonus,
-    is_dflash_sampling_verify_available,
 )
 from sglang.srt.speculative.draft_parallel import resolve_draft_parallel_layout
 from sglang.srt.speculative.draft_worker_common import (
@@ -136,7 +135,6 @@ class Pard2WorkerV2(BaseSpecWorker):
         self._draft_block_spec_info = make_draft_block_spec_info(
             draft_token_num=self.block_size, device=self.device
         )
-        self._warned_sampling_fallback = False
         if get_parallel().tp_rank == 0:
             logger.info(
                 "PARD2 draft worker: mode=%s, target_proj loaded=%s, "
@@ -217,7 +215,6 @@ class Pard2WorkerV2(BaseSpecWorker):
         grammar_barrier=None,
         pp_proxy_tensors=None,
     ) -> GenerationBatchResult:
-        self._warn_sampling_fallback(batch)
         if batch.forward_mode.is_extend():
             return self._forward_extend(batch, on_publish=on_publish)
         if batch.spec_info is None:
@@ -225,19 +222,6 @@ class Pard2WorkerV2(BaseSpecWorker):
         if batch.forward_mode.is_idle():
             return self._forward_idle(on_publish=on_publish)
         return self._forward_decode(batch, on_publish=on_publish)
-
-    def _warn_sampling_fallback(self, batch: ScheduleBatch) -> None:
-        if (
-            batch.sampling_info.facts.all_greedy
-            or is_dflash_sampling_verify_available()
-            or self._warned_sampling_fallback
-        ):
-            return
-        self._warned_sampling_fallback = True
-        logger.warning(
-            "PARD2 sampled verification is unavailable on this build/device; "
-            "falling back to greedy argmax verification."
-        )
 
     def _forward_idle(self, *, on_publish) -> GenerationBatchResult:
         next_draft_input = make_draft_input_v2(
@@ -291,8 +275,8 @@ class Pard2WorkerV2(BaseSpecWorker):
         final = logits_output.last_hidden_states
         num_rows = slots.shape[0]
         projected = self.draft_model.project(
-            None if aux is None else aux[:num_rows],
-            None if final is None else final[:num_rows],
+            aux_hidden_states=None if aux is None else aux[:num_rows],
+            final_hidden_states=None if final is None else final[:num_rows],
         )
         self.p_buf[slots] = projected.to(self.p_buf.dtype)
 
@@ -325,7 +309,10 @@ class Pard2WorkerV2(BaseSpecWorker):
                 output_size=positions.shape[0],
             )
             features = gather_shifted_features(
-                self.p_buf, self.req_to_token_pool.req_to_token, req_rows, positions
+                p_buf=self.p_buf,
+                req_to_token=self.req_to_token_pool.req_to_token,
+                req_pool_indices=req_rows,
+                positions=positions,
             )
         forward_batch.input_embeds = self._draft_embeds(
             input_ids=forward_batch.input_ids, features=features
@@ -345,7 +332,10 @@ class Pard2WorkerV2(BaseSpecWorker):
         req_to_token = self.req_to_token_pool.req_to_token
 
         block_ids, positions_2d = fill_draft_block(
-            draft_input.bonus_tokens.view(-1), self.pard_token, prefix_lens, block_size
+            bonus_tokens=draft_input.bonus_tokens.view(-1),
+            pard_token=self.pard_token,
+            seq_lens=prefix_lens,
+            width=block_size,
         )
         verify_out_cache_loc = assign_extend_cache_locs_func(
             req_pool_indices=batch.req_pool_indices,
@@ -373,11 +363,11 @@ class Pard2WorkerV2(BaseSpecWorker):
         block_features = None
         if self.target_dependent:
             block_features = repeat_last_feature(
-                self.p_buf,
-                req_to_token,
-                batch.req_pool_indices,
-                prefix_lens,
-                block_size,
+                p_buf=self.p_buf,
+                req_to_token=req_to_token,
+                req_pool_indices=batch.req_pool_indices,
+                seq_lens=prefix_lens,
+                width=block_size,
             )
         draft_hidden = self._run_draft_block(
             batch=batch,
@@ -429,7 +419,10 @@ class Pard2WorkerV2(BaseSpecWorker):
         context_features = None
         if self.target_dependent:
             context_features = gather_shifted_features(
-                self.p_buf, req_to_token, batch.req_pool_indices, positions_2d
+                p_buf=self.p_buf,
+                req_to_token=req_to_token,
+                req_pool_indices=batch.req_pool_indices,
+                positions=positions_2d,
             )
         self._run_draft_block(
             batch=batch,
@@ -534,6 +527,8 @@ class Pard2WorkerV2(BaseSpecWorker):
             capture_hidden_mode=CaptureHiddenMode.FULL,
             iteration_ids=iteration_ids,
         )
+        # The verify's slots stay on the batch: the scheduler reads there what
+        # this step wrote. Only the host lengths are the verify's alone.
         batch.out_cache_loc = verify_out_cache_loc
         seq_lens_cpu_backup = batch.seq_lens_cpu
         seq_lens_sum_backup = batch.seq_lens_sum
@@ -569,7 +564,9 @@ class Pard2WorkerV2(BaseSpecWorker):
         bs = candidates.shape[0]
         # In place: without a watermark no stage returns new logits.
         verify.adjust(next_token_logits, candidates)
-        if not sampling_info.facts.all_greedy and is_dflash_sampling_verify_available():
+        # A sampled request is admitted only where the sampled verification
+        # exists (validate_pard2_request).
+        if not sampling_info.facts.all_greedy:
             return compute_dflash_sampling_correct_drafts_and_bonus(
                 candidates=candidates,
                 next_token_logits=next_token_logits,

@@ -1817,7 +1817,7 @@ Combining `--enable-response-store` with `--disaggregation-mode=prefill` or `dec
     </tr>
     <tr>
       <td style={{padding: "9px 12px", fontWeight: 500, backgroundColor: "rgba(255,255,255,0.02)"}}>`--speculative-pard2-mode`</td>
-      <td style={{padding: "9px 12px", backgroundColor: "rgba(255,255,255,0.05)"}}>PARD2 only. How the draft uses target features. auto is target-dependent when the target hidden size times len(pard2_target_layers) equals pard2_target_dim and the draft directory contains warp_model.bin, and target-independent otherwise. A draft config with pard2_target_dependent false resolves auto to target-independent.</td>
+      <td style={{padding: "9px 12px", backgroundColor: "rgba(255,255,255,0.05)"}}>PARD2 only. How the draft uses target features. auto is target-dependent when the target hidden size times len(pard2_target_layers) equals pard2_target_dim, pard2_target_layers has a layer other than the final (-1) and the draft directory contains warp_model.bin, and target-independent otherwise. A draft config with pard2_target_dependent false resolves auto to target-independent.</td>
       <td style={{padding: "9px 12px", backgroundColor: "rgba(255,255,255,0.02)"}}>`auto`</td>
       <td style={{padding: "9px 12px", backgroundColor: "rgba(255,255,255,0.05)"}}>`auto`, `target-dependent`, `target-independent`</td>
     </tr>

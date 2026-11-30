@@ -11,11 +11,14 @@ from typing import TYPE_CHECKING, Optional
 
 import torch
 
+from sglang.srt.speculative.dflash_utils import is_dflash_sampling_verify_available
+
 if TYPE_CHECKING:
     from sglang.srt.managers.schedule_batch import Req
 
 
 def gather_shifted_features(
+    *,
     p_buf: torch.Tensor,
     req_to_token: torch.Tensor,
     req_pool_indices: torch.Tensor,
@@ -39,21 +42,21 @@ def gather_shifted_features(
 
 
 def fill_draft_block(
-    bonus_tokens: torch.Tensor, pard_token: int, seq_lens: torch.Tensor, width: int
+    *, bonus_tokens: torch.Tensor, pard_token: int, seq_lens: torch.Tensor, width: int
 ) -> tuple[torch.Tensor, torch.Tensor]:
+    """The draft block's ids and positions, [bs, width] each, on one device."""
+    device = bonus_tokens.device
     token_ids = torch.full(
-        (bonus_tokens.shape[0], width),
-        pard_token,
-        dtype=torch.int64,
-        device=bonus_tokens.device,
+        (bonus_tokens.shape[0], width), pard_token, dtype=torch.int64, device=device
     )
     token_ids[:, 0] = bonus_tokens
-    offsets = torch.arange(width, dtype=torch.int64, device=seq_lens.device)
+    offsets = torch.arange(width, dtype=torch.int64, device=device)
     positions = seq_lens.to(torch.int64).unsqueeze(1) + offsets
     return token_ids, positions
 
 
 def repeat_last_feature(
+    *,
     p_buf: torch.Tensor,
     req_to_token: torch.Tensor,
     req_pool_indices: torch.Tensor,
@@ -61,7 +64,12 @@ def repeat_last_feature(
     width: int,
 ) -> torch.Tensor:
     # Position s reads P(s - 1). No new target feature exists past the context.
-    last = gather_shifted_features(p_buf, req_to_token, req_pool_indices, seq_lens)
+    last = gather_shifted_features(
+        p_buf=p_buf,
+        req_to_token=req_to_token,
+        req_pool_indices=req_pool_indices,
+        positions=seq_lens,
+    )
     return last.unsqueeze(1).expand(-1, width, -1).contiguous()
 
 
@@ -69,6 +77,12 @@ def validate_pard2_request(req: Req) -> Optional[str]:
     # The target's hidden-state capture carries the draft's features instead.
     if req.return_hidden_states_mode.need_capture():
         return "PARD2 speculative decoding does not support return_hidden_states yet."
+    # Without the kernel a sampled request would be verified by greedy argmax.
+    if req.sampling_params.top_k > 1 and not is_dflash_sampling_verify_available():
+        return (
+            "PARD2 speculative decoding has no sampled verification on this "
+            "device; send greedy requests (temperature 0)."
+        )
     params = req.sampling_params
     has_grammar = req.grammar is not None or any(
         constraint is not None

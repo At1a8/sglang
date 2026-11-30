@@ -80,15 +80,22 @@ class Pard2Qwen3ForCausalLM(Qwen3ForCausalLM):
 
     def project(
         self,
+        *,
         aux_hidden_states: Optional[torch.Tensor],
         final_hidden_states: Optional[torch.Tensor],
     ) -> torch.Tensor:
-        """``pard2_scale * target_proj(features)`` for target rows.
+        """``pard2_scale * target_proj(features)`` for target rows, of a
+        target-dependent draft.
 
         ``aux_hidden_states``: [num_tokens, num_aux * target_hidden], the captured
         layers packed in ascending depth. ``final_hidden_states``:
-        [num_tokens, target_hidden], the post-norm final.
+        [num_tokens, target_hidden], the post-norm final. Each is needed when the
+        draft's target layers name it.
         """
+        if self.num_target_aux_layers and aux_hidden_states is None:
+            raise RuntimeError("PARD2: the target returned no captured layers.")
+        if self.uses_target_final and final_hidden_states is None:
+            raise RuntimeError("PARD2: the target returned no final hidden states.")
         weight = self.target_proj.weight
         aux_width = self.num_target_aux_layers * self.target_hidden_size
         projected = None
@@ -127,9 +134,8 @@ class Pard2Qwen3ForCausalLM(Qwen3ForCausalLM):
         if self.target_dependent:
             self._load_target_proj(self.config.pard2_warp_model_path)
         logger.info(
-            "PARD2 draft: mode=%s, target_proj loaded=%s, dtype=%s",
+            "PARD2 draft: mode=%s, dtype=%s",
             "target-dependent" if self.target_dependent else "target-independent",
-            self.target_dependent,
             self.model.embed_tokens.weight.dtype,
         )
 

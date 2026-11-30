@@ -355,7 +355,8 @@ class DefaultPoolConfigurator(MemoryPoolConfigurator):
 
         # EAGLE/STANDALONE/PARD2: assumes the draft shares the target's per-layer KV
         # size, which holds for EAGLE/MTP drafts that reuse the target's attention
-        # config and for the Qwen3 PARD-2 drafts of Qwen3 targets.
+        # config; _handle_pard2 rejects a PARD-2 draft with another KV row size
+        # or KV dtype.
         if (
             kvc.spec_algorithm.is_eagle()
             or kvc.spec_algorithm.is_standalone()

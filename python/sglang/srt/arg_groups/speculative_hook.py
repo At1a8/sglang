@@ -1741,6 +1741,11 @@ def _reject_pard2_runtime_flags(cfg) -> None:
             "--speculative-draft-window-size",
             cfg.speculative_draft_window_size is not None,
         ),
+        # The KV budget charges the draft's layers at the target's KV dtype.
+        (
+            "--speculative-draft-kv-cache-dtype",
+            cfg.speculative_draft_kv_cache_dtype is not None,
+        ),
         # Unset page_size is resolved to 1 before this hook on the launch path.
         ("--page-size other than 1", cfg.page_size not in (None, 1)),
         ("--enable-mixed-chunk", cfg.enable_mixed_chunk),
@@ -1817,6 +1822,22 @@ def _reject_pard2_against_target(draft: dict, target) -> None:
             "PARD2 requires the draft to share the target's vocabulary "
             f"(target {target.vocab_size}, draft {draft.get('vocab_size')})."
         )
+    # The KV budget charges each draft layer the bytes of a target layer.
+    target_kv_row, draft_kv_row = _kv_row_size(target.to_dict()), _kv_row_size(draft)
+    if draft_kv_row != target_kv_row:
+        raise ValueError(
+            "PARD2 requires the draft to share the target's KV row size "
+            "(num_key_value_heads x head_dim: target "
+            f"{target_kv_row}, draft {draft_kv_row})."
+        )
+
+
+def _kv_row_size(config: dict) -> int:
+    """K (or V) elements of one token in one layer."""
+    head_dim = config.get("head_dim") or (
+        config["hidden_size"] // config["num_attention_heads"]
+    )
+    return config["num_key_value_heads"] * head_dim
 
 
 def _resolve_pard2_mode(
@@ -1824,28 +1845,35 @@ def _resolve_pard2_mode(
 ) -> None:
     mode = cfg.speculative_pard2_mode
     if mode != "target-independent":
-        target_dim = target.hidden_size * len(draft["pard2_target_layers"])
+        target_layers = draft["pard2_target_layers"]
+        target_dim = target.hidden_size * len(target_layers)
         dims_ok = draft.get("pard2_target_dim") == target_dim
         warp_ok = os.path.isfile(os.path.join(draft_path, "warp_model.bin"))
-        if mode == "target-dependent" and not (dims_ok and warp_ok):
+        # The target captures the layers before its final norm; a draft that
+        # reads the final (-1) alone leaves nothing to capture.
+        layers_ok = any(layer != -1 for layer in target_layers)
+        if mode == "target-dependent" and not (dims_ok and warp_ok and layers_ok):
             raise ValueError(
                 "--speculative-pard2-mode target-dependent needs "
-                f"{draft_path}/warp_model.bin and pard2_target_dim == {target_dim} "
-                "(target hidden size x len(pard2_target_layers))."
+                f"{draft_path}/warp_model.bin, pard2_target_dim == {target_dim} "
+                "(target hidden size x len(pard2_target_layers)) and a target "
+                "layer other than the final (-1) in pard2_target_layers."
             )
         # An explicit false in the draft config selects target-independent for auto.
         forced_ti = draft.get("pard2_target_dependent") is False
         if mode == "auto":
             mode = "target-independent"
-            if dims_ok and warp_ok and not forced_ti:
+            if dims_ok and warp_ok and layers_ok and not forced_ti:
                 mode = "target-dependent"
             else:
                 logger.warning(
                     "PARD2 --speculative-pard2-mode auto resolved to "
                     "target-independent (pard2_target_dim matches: %s, "
-                    "warp_model.bin found: %s, pard2_target_dependent: %s).",
+                    "warp_model.bin found: %s, a target layer other than the "
+                    "final: %s, pard2_target_dependent: %s).",
                     dims_ok,
                     warp_ok,
+                    layers_ok,
                     draft.get("pard2_target_dependent"),
                 )
     declare_resolution(server_args, "_handle_pard2", speculative_pard2_mode=mode)

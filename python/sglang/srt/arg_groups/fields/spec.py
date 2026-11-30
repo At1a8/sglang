@@ -319,7 +319,8 @@ class Spec(msgspec.Struct):
             help=(
                 "PARD2 only. How the draft uses target features. auto is "
                 "target-dependent when the target hidden size times "
-                "len(pard2_target_layers) equals pard2_target_dim and "
+                "len(pard2_target_layers) equals pard2_target_dim, "
+                "pard2_target_layers has a layer other than the final (-1) and "
                 "<draft>/warp_model.bin is present, and target-independent "
                 "otherwise. A draft config with pard2_target_dependent false "
                 "resolves auto to target-independent."
