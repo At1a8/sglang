@@ -103,7 +103,7 @@ class TestDeepseekV41FlashCPEvalMI35x(CustomTestCase):
         )
 
         try:
-            requests.get(self.base_url + "/flush_cache")
+            requests.get(self.base_url + "/flush_cache", timeout=60).raise_for_status()
 
             args = SimpleNamespace(
                 num_shots=8,
