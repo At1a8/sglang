@@ -721,13 +721,14 @@ class VerifySplitKV:
             # Tree scratch starts at the first batch that ran, so it can grow after
             # a graph captured the addresses of the current buffers: keep those
             # alive, and grow geometrically so that they stay a fraction of the
-            # new ones.
+            # new ones. The doubling stops at TREE_MAX_SCRATCH_BYTES; the batch
+            # asked for is within it (verify_splitkv_fwd).
             self._outgrown.append((self.att_out, self.att_lse))
             per_req = scratch_bytes_per_request(
                 self.h_q, self.n_splits, self.l_pad, self.v_head_dim
             )
-            cap = max(max_bs, TREE_MAX_SCRATCH_BYTES // per_req)
-            max_bs = min(max(max_bs, 2 * self.max_bs), cap)
+            budget_bs = TREE_MAX_SCRATCH_BYTES // per_req
+            max_bs = max(max_bs, min(2 * self.max_bs, budget_bs))
         self._alloc(max_bs)
 
     def _run_prefix_kernel(

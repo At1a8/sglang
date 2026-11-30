@@ -44,7 +44,8 @@ class DecodeGraphVariant(NamedTuple):
 class DecodeGraphVariants:
     def capture_variants(self, bs: int) -> Sequence[DecodeGraphVariant]:
         """Variants to capture at batch size ``bs``, in capture order (widest
-        first, so that the narrower graphs reuse its memory pool)."""
+        first, so that the narrower graphs reuse its memory pool). None at a
+        batch size leaves its batches without a CUDA graph."""
         return ()
 
     def replay_variant(

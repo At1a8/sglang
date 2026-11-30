@@ -158,6 +158,7 @@ class TestQwen38Eagle4MI35x(GSM8KMixin, CustomTestCase):
         cls.model = _local_checkpoint(TARGET_MODEL)
         cls.base_url = DEFAULT_URL_FOR_TEST
         cls.cost_cache = tempfile.mkdtemp(prefix="eagle4_costs_")
+        cls.addClassCleanup(shutil.rmtree, cls.cost_cache, ignore_errors=True)
         cls.process = popen_launch_server(
             cls.model,
             cls.base_url,
@@ -186,10 +187,7 @@ class TestQwen38Eagle4MI35x(GSM8KMixin, CustomTestCase):
 
     @classmethod
     def tearDownClass(cls):
-        try:
-            kill_process_tree(cls.process.pid)
-        finally:
-            shutil.rmtree(cls.cost_cache, ignore_errors=True)
+        kill_process_tree(cls.process.pid)
 
 
 if __name__ == "__main__":

@@ -1520,7 +1520,11 @@ class DecodeCudaGraphRunner(BaseCudaGraphRunner):
             else reversed(self.capture_bs)
         )
         lora_variants = ("lora", "nolora") if self.record_nolora_graph else (None,)
+        graphless_bs = []
         for bs in capture_range:
+            spec_variants = self._capture_spec_variants(bs)
+            if not spec_variants:
+                graphless_bs.append(bs)
             attention_variants = (
                 self.attention_graph_variants.capture_labels
                 if self._attention_varies_at(bs)
@@ -1541,7 +1545,7 @@ class DecodeCudaGraphRunner(BaseCudaGraphRunner):
                     for attention_variant in attention_variants:
                         _set_capture_attention_variant(attention_variant)
                         for logits_variant, spec_variant in itertools.product(
-                            self.logits_graph_variants, self._capture_spec_variants(bs)
+                            self.logits_graph_variants, spec_variants
                         ):
                             self._spec_variant = spec_variant
                             self._set_profile_trace_tag(
@@ -1567,6 +1571,12 @@ class DecodeCudaGraphRunner(BaseCudaGraphRunner):
                                 )
         _set_capture_attention_variant(None)
         self._spec_variant = None
+        if graphless_bs and get_parallel().tp_rank == 0:
+            logger.warning(
+                "The speculative algorithm names no graph variant at batch sizes "
+                "%s: they run without a CUDA graph.",
+                sorted(graphless_bs),
+            )
 
     def capture_one_shape(
         self,
