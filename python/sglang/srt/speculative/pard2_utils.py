@@ -65,8 +65,9 @@ def repeat_last_feature(
     return last.unsqueeze(1).expand(-1, width, -1).contiguous()
 
 
-def validate_pard2_request(req: Req, enable_overlap: bool) -> Optional[str]:
-    if enable_overlap and req.return_hidden_states:
+def validate_pard2_request(req: Req) -> Optional[str]:
+    # The target's hidden-state capture carries the draft's features instead.
+    if req.return_hidden_states_mode.need_capture():
         return "PARD2 speculative decoding does not support return_hidden_states yet."
     params = req.sampling_params
     has_grammar = req.grammar is not None or any(

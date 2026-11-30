@@ -1794,7 +1794,7 @@ def _reject_pard2_checkpoint(draft: dict, path: str) -> None:
     ):
         raise ValueError(
             f"{path} is not a PARD-2 draft checkpoint: its config.json needs "
-            "spd_type 'pard2', pard_token and pard2_target_layers."
+            "spd_type 'pard2' (or pard2: true), pard_token and pard2_target_layers."
         )
     architectures = draft.get("architectures") or [None]
     if draft.get("model_type") != "qwen3" or architectures[0] != "Qwen3ForCausalLM":

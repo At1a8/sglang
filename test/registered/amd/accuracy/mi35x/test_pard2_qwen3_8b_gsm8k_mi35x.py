@@ -54,7 +54,7 @@ class TestPard2Qwen3Gsm8k(CustomTestCase):
         kill_process_tree(cls.process.pid)
 
     def test_gsm8k(self):
-        requests.get(self.base_url + "/flush_cache")
+        requests.get(self.base_url + "/flush_cache", timeout=60).raise_for_status()
         args = SimpleNamespace(
             num_shots=5,
             data_path=None,
@@ -65,7 +65,9 @@ class TestPard2Qwen3Gsm8k(CustomTestCase):
             port=int(self.base_url.split(":")[-1]),
         )
         metrics = run_eval_few_shot_gsm8k(args)
-        server_info = requests.get(self.base_url + "/server_info").json()
+        response = requests.get(self.base_url + "/server_info", timeout=60)
+        response.raise_for_status()
+        server_info = response.json()
         avg_spec_accept_length = server_info["internal_states"][0][
             "avg_spec_accept_length"
         ]

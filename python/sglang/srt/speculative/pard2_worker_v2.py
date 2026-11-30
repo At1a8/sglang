@@ -170,13 +170,14 @@ class Pard2WorkerV2(BaseSpecWorker):
     def __getattr__(self, name):
         if name == "_target_worker":
             raise AttributeError(name)
-        return getattr(self.target_worker, name)
+        return getattr(self._target_worker, name)
 
     def alloc_memory_pool(
         self,
         memory_pool_config=None,
         req_to_token_pool=None,
         token_to_kv_pool_allocator=None,
+        sampling_params_pool=None,
     ):
         # The draft pool is private but indexed by the target's slot ids.
         with draft_tp_context(self.draft_parallel_layout):
@@ -184,6 +185,7 @@ class Pard2WorkerV2(BaseSpecWorker):
                 memory_pool_config=memory_pool_config,
                 req_to_token_pool=req_to_token_pool,
                 token_to_kv_pool_allocator=token_to_kv_pool_allocator,
+                sampling_params_pool=sampling_params_pool,
             )
         self.req_to_token_pool = req_to_token_pool
         self.token_to_kv_pool_allocator = token_to_kv_pool_allocator
@@ -225,10 +227,8 @@ class Pard2WorkerV2(BaseSpecWorker):
         return self._forward_decode(batch, on_publish=on_publish)
 
     def _warn_sampling_fallback(self, batch: ScheduleBatch) -> None:
-        sampling_info = batch.sampling_info
         if (
-            sampling_info is None
-            or sampling_info.is_all_greedy
+            batch.sampling_info.facts.all_greedy
             or is_dflash_sampling_verify_available()
             or self._warned_sampling_fallback
         ):
@@ -274,7 +274,8 @@ class Pard2WorkerV2(BaseSpecWorker):
                 slots=iteration_ids.virtual_write_ids(),
             )
         self._draft_extend(batch, iteration_ids=iteration_ids)
-        # Keep large hidden-state buffers off the host copy under overlap.
+        # The captured states are the draft's features; no reply carries them
+        # (validate_pard2_request), so keep them off the host copy.
         logits_output.hidden_states = None
         logits_output.last_hidden_states = None
         batch_output.next_draft_input = make_draft_input_v2(
@@ -566,14 +567,9 @@ class Pard2WorkerV2(BaseSpecWorker):
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         sampling_info = verify.batch.sampling_info
         bs = candidates.shape[0]
-        if sampling_info is not None:
-            # In place: without a watermark no stage returns new logits.
-            verify.adjust(next_token_logits, candidates)
-        if (
-            sampling_info is not None
-            and not sampling_info.is_all_greedy
-            and is_dflash_sampling_verify_available()
-        ):
+        # In place: without a watermark no stage returns new logits.
+        verify.adjust(next_token_logits, candidates)
+        if not sampling_info.facts.all_greedy and is_dflash_sampling_verify_available():
             return compute_dflash_sampling_correct_drafts_and_bonus(
                 candidates=candidates,
                 next_token_logits=next_token_logits,
