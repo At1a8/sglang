@@ -911,6 +911,12 @@ def _handle_dspark(server_args: ServerArgs) -> None:
             "distribution and may degrade model outputs (%s).",
             fly,
         )
+        if fly.entropy_threshold > 1:
+            logger.warning(
+                "--speculative-fly-entropy-threshold %s is above 1: the top-k "
+                "entropy is normalized to [0, 1], so FLy defers no draft.",
+                fly.entropy_threshold,
+            )
 
     if cfg.max_running_requests is None:
         declare_resolution(

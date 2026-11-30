@@ -37,22 +37,23 @@ from sglang.srt.speculative.fly_config import FlyConfig
 
 
 def compute_fly_entropy(logits: torch.Tensor, entropy_top_k: int) -> torch.Tensor:
-    """FLy's normalized top-k entropy of each ``logits`` [N, V] row, float32 [N]."""
+    """FLy's normalized top-k entropy of each ``logits`` [..., V] row, float32 [...]."""
     top_k = min(entropy_top_k, logits.shape[-1])
     if top_k <= 1:
-        return torch.zeros(logits.shape[0], dtype=torch.float32, device=logits.device)
-    top_values = torch.topk(logits.float(), k=top_k, dim=-1).values
+        return torch.zeros(logits.shape[:-1], dtype=torch.float32, device=logits.device)
+    # Only the k values are widened: no float32 copy of the rows.
+    top_values = torch.topk(logits, k=top_k, dim=-1).values.float()
     return _normalized_entropy(torch.softmax(top_values, dim=-1))
 
 
 def compute_fly_entropy_from_probs(
     probs: torch.Tensor, entropy_top_k: int
 ) -> torch.Tensor:
-    """FLy's normalized top-k entropy of each ``probs`` [N, V] row, float32 [N]."""
+    """FLy's normalized top-k entropy of each ``probs`` [..., V] row, float32 [...]."""
     top_k = min(entropy_top_k, probs.shape[-1])
     if top_k <= 1:
-        return torch.zeros(probs.shape[0], dtype=torch.float32, device=probs.device)
-    top_values = torch.topk(probs.float(), k=top_k, dim=-1).values
+        return torch.zeros(probs.shape[:-1], dtype=torch.float32, device=probs.device)
+    top_values = torch.topk(probs, k=top_k, dim=-1).values.float()
     mass = top_values.sum(dim=-1, keepdim=True).clamp_min(1e-12)
     return _normalized_entropy(top_values / mass)
 
@@ -99,12 +100,10 @@ def apply_fly_greedy(
     drafts = candidates[:, 1:].to(torch.int64)
     native = drafts == target[:, :gamma].to(torch.int64)
 
-    draft_rows = target_logits.reshape(bs, num_rows, vocab)[:, :gamma].float()
+    draft_rows = target_logits.reshape(bs, num_rows, vocab)[:, :gamma]
     valid = (drafts >= 0) & (drafts < vocab)
     draft_logit = draft_rows.gather(-1, drafts.clamp(0, vocab - 1)[..., None])[..., 0]
-    entropy = compute_fly_entropy(
-        draft_rows.reshape(bs * gamma, vocab), fly.entropy_top_k
-    ).view(bs, gamma)
+    entropy = compute_fly_entropy(draft_rows, fly.entropy_top_k)
     deferrable = (
         _window_ok(native, fly.window_size, verify_lens)
         & valid
@@ -357,13 +356,11 @@ def apply_fly_sampling(
     drafts = candidates[:, 1:].to(torch.int64)
     valid = (drafts >= 0) & (drafts < vocab)
     index = drafts.clamp(0, vocab - 1)[..., None]
-    p = target_probs[:, :gamma].float().gather(-1, index)[..., 0]
-    q = draft_probs[:, :gamma].float().gather(-1, index)[..., 0]
+    p = target_probs[:, :gamma].gather(-1, index)[..., 0].float()
+    q = draft_probs[:, :gamma].gather(-1, index)[..., 0].float()
     q_is_prob = valid & (q > 0) & (q <= 1)
     native = q_is_prob & (uniform_samples[:, :gamma] * q < p)
-    entropy = compute_fly_entropy_from_probs(
-        target_probs[:, :gamma].reshape(bs * gamma, vocab), fly.entropy_top_k
-    ).view(bs, gamma)
+    entropy = compute_fly_entropy_from_probs(target_probs[:, :gamma], fly.entropy_top_k)
     deferrable = (
         _window_ok(native, fly.window_size, verify_lens)
         & q_is_prob
