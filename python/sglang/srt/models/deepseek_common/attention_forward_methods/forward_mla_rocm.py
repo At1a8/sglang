@@ -20,6 +20,7 @@ from sglang.kernels.ops.quantization.fp8_kernel import (
 )
 from sglang.srt.environ import envs
 from sglang.srt.layers import deep_gemm_wrapper
+from sglang.srt.layers.cp.interleave import is_interleave_extend
 from sglang.srt.layers.dcp import (
     all_gather_kv_cache_for_mla_extend,
     all_gather_q_for_mla_decode,
@@ -468,8 +469,10 @@ def _fused_rope_cat_and_cache(
     k_pe: torch.Tensor,
     positions: torch.Tensor,
     out_cache_loc: torch.Tensor,
+    *,
+    local_kv: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """RoPE + concat + KV-cache write via the AITER fused kernel on gfx95 or gfx1250."""
+    """AITER RoPE + concat, into the resident cache or a CP-local staging tensor."""
     kv_cache_dtype = (
         fp8_dtype if attn.kv_cache_dtype == "fp8_e4m3" else q_nope_out.dtype
     )
@@ -492,10 +495,14 @@ def _fused_rope_cat_and_cache(
         cos, sin = attn.rotary_emb.cos_sin_cache.chunk(2, dim=-1)
     else:
         cos, sin = attn.rotary_emb.cos_cache, attn.rotary_emb.sin_cache
-    kv_pool = get_token_to_kv_pool()
-    if isinstance(kv_pool, HiSparseDSATokenToKVPool):
-        # The fused write bypasses set_mla_kv_buffer()'s logical-to-device mapping.
-        out_cache_loc = kv_pool.translate_loc_to_hisparse_device(out_cache_loc)
+    if local_kv is None:
+        kv_pool = get_token_to_kv_pool()
+        if isinstance(kv_pool, HiSparseDSATokenToKVPool):
+            # The fused write bypasses set_mla_kv_buffer()'s logical-to-device mapping.
+            out_cache_loc = kv_pool.translate_loc_to_hisparse_device(out_cache_loc)
+        kv_cache = kv_pool.layer_router.read(attn.attn_mqa.layer_id).key()
+    else:
+        kv_cache = local_kv
     # AITER reads slot_mapping with stride 1, including on the resident path.
     out_cache_loc = out_cache_loc.contiguous()
     return fused_qk_rope_cat_and_cache_mla(
@@ -503,7 +510,7 @@ def _fused_rope_cat_and_cache(
         q_pe,
         k_nope,
         k_pe,
-        kv_pool.layer_router.read(attn.attn_mqa.layer_id).key(),
+        kv_cache,
         out_cache_loc,
         positions,
         cos,
@@ -1074,6 +1081,7 @@ class DeepseekMLARocmForwardMixin:
 
         if self.current_attention_backend in FORWARD_ABSORB_CORE_ATTENTION_BACKENDS:
             if self._skip_rope_for_dsa_tilelang_fused() and self.rotary_emb is not None:
+                cp_k_nope = None
                 if q_nope_unabsorbed is not None:
                     # prepare left the absorb to us: one kernel for the BMM,
                     # the RoPE and the KV write instead of two launches that
@@ -1088,6 +1096,20 @@ class DeepseekMLARocmForwardMixin:
                         forward_batch.out_cache_loc,
                     )
                 else:
+                    loc = forward_batch.out_cache_loc
+                    local_kv = None
+                    if is_interleave_extend(forward_batch):
+                        # Q, K and positions are rank-local. Preserve the fused
+                        # Q dtype and K/k_scale rounding, but never let this
+                        # kernel pair a local row with a global cache slot.
+                        local_kv = k_nope.new_empty(
+                            (
+                                *k_nope.shape[:-1],
+                                self.kv_lora_rank + self.qk_rope_head_dim,
+                            ),
+                            dtype=get_token_to_kv_pool().dtype,
+                        )
+                        loc = torch.arange(k_nope.shape[0], device=k_nope.device)
                     q_cat, _, k_pe_fused, _ = _fused_rope_cat_and_cache(
                         self,
                         q_nope_out,
@@ -1095,9 +1117,16 @@ class DeepseekMLARocmForwardMixin:
                         k_nope,
                         k_pe,
                         positions,
-                        forward_batch.out_cache_loc,
+                        loc,
+                        local_kv=local_kv,
                     )
-                save_kv_cache = False
+                    if local_kv is not None:
+                        # Both parts come from the cache output: AITER's
+                        # separate k_pe output does not include k_scale.
+                        cp_k_nope, k_pe_fused = local_kv.split(
+                            (self.kv_lora_rank, self.qk_rope_head_dim), dim=-1
+                        )
+                save_kv_cache = cp_k_nope is not None
                 # Pass q_cat straight to attn_mqa with q_rope=None so the backend
                 # reuses it as a zero-copy view instead of rebuilding a tensor
                 # byte-identical to it -- one `CatArrayBatchedCopy` per layer per
@@ -1133,8 +1162,8 @@ class DeepseekMLARocmForwardMixin:
                         q_nope_fused *= llama_4_scaling
                     attn_output = self.attn_mqa(
                         q_nope_fused,
-                        None,
-                        None,
+                        cp_k_nope,
+                        cp_k_nope,
                         forward_batch,
                         q_rope=q_pe_fused,
                         k_rope=k_pe_fused,
@@ -1429,7 +1458,8 @@ class DeepseekMLARocmForwardMixin:
         """
         Check if we should skip rope and use fused rope+cache path for TileLang/Triton DSA on gfx95.
         """
-        # The fused write targets the unsharded loc and its core path takes no LSE.
+        # Prefill CP stages this write locally before replicating KV. DCP's
+        # owned-slot/LSE contract is different and cannot use this path.
         return (
             _use_aiter_gfx95
             and self.dcp_size == 1

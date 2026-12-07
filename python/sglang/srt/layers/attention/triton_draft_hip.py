@@ -20,6 +20,46 @@ if TYPE_CHECKING:
     from sglang.srt.speculative.dflash_draft_ring import DFlashDraftKVRing
 
 
+def window_only_block_verify(
+    backend: TritonAttnBackend, model_runner: ModelRunner
+) -> bool:
+    """Whether every consumer of this block's KV indices reads a window rail.
+
+    TARGET_VERIFY is also the *drafter's* block forward. With a long AgentX
+    prefix the ordinary pack_read_stream writes one int64 per prefix token
+    every round, in addition to the much smaller sliding-window stream.
+    Never change metadata for the target, a full layer, or unified attention.
+    """
+    if not (
+        envs.SGLANG_ROCM_BLOCK_DRAFT_WINDOW_INDICES_ONLY.get()
+        and model_runner.is_draft_worker
+        and model_runner.spec_algorithm.is_dflash_family()
+        and not backend.use_mla
+        and backend.dcp_size == 1
+        and not backend.enable_deterministic
+        and backend.dllm_block_size is None
+        and len(backend.window_lengths) == 1
+        and next(iter(backend.window_lengths.values())) > 0
+    ):
+        return False
+    from sglang.srt.speculative.dflash_utils import get_dflash_layer_types
+
+    config = model_runner.model_config.hf_config
+    arch = (
+        "DFlash2DraftModel"
+        if model_runner.spec_algorithm.is_dflash()
+        else "DSparkDraftModel"
+    )
+    if config.architectures != [arch]:
+        return False
+    layer_types = get_dflash_layer_types(config)
+    return (
+        bool(layer_types)
+        and len(layer_types) == config.num_hidden_layers
+        and all(kind == "sliding_attention" for kind in layer_types)
+    )
+
+
 def init_draft_backend(backend: TritonAttnBackend, model_runner: ModelRunner) -> None:
     """Configure a ROCm draft worker's Triton backend once its DCP size is final."""
     from sglang.srt.speculative.dflash_utils import parse_dflash_draft_config

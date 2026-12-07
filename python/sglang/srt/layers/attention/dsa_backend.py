@@ -23,6 +23,7 @@ from sglang.srt.configs.model_config import (
     is_q8_raw_fp8_nope_layout,
 )
 from sglang.srt.constants import GPU_MEMORY_TYPE_CUDA_GRAPH
+from sglang.srt.layers.cp.interleave import is_interleave_extend
 from sglang.srt.runtime_context import (
     get_buffer,
     get_exec,
@@ -2962,11 +2963,21 @@ class DeepseekSparseAttnBackend(
         if k is not None:
             assert v is not None
             if save_kv_cache:
+                write_loc = KVWriteLoc.for_layer(forward_batch, layer)
+                if _is_hip and is_interleave_extend(forward_batch):
+                    # The ROCm caller supplies local post-RoPE K (including
+                    # the fused writer's scale/cast when used). Keep Q local;
+                    # only live, sequence-ordered rows belong in global slots.
+                    k, k_rope = get_cp_strategy().materialize_full_mla_kv(
+                        forward_batch, layer, k, k_rope
+                    )
+                    n = cp_live_store_rows(forward_batch, k.shape[0], "ROCm MLA KV")
+                    k, k_rope = k[:n], k_rope[:n]
+                    write_loc = KVWriteLoc(
+                        write_loc.loc[:n], physical=write_loc.physical
+                    )
                 self.kv_layers.layer(layer.layer_id).store_mla(
-                    layer,
-                    KVWriteLoc.for_layer(forward_batch, layer),
-                    k,
-                    k_rope,
+                    layer, write_loc, k, k_rope
                 )
 
         # Use MHA kernel if in MHA_ONE_SHOT mode

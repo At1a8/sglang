@@ -95,10 +95,17 @@ def handle_context_parallelism(server_args: Any):
             and get_platform().is_hip
             and model_arch != "DeepseekV4ForCausalLM"
         ):
-            raise ValueError(
-                "Prefill CP on HIP is only supported for "
-                f"DeepseekV4ForCausalLM, got {model_arch!r}."
+            from sglang.srt.layers.attention.dsa.utils import (
+                supports_hip_glm_dsa_prefill_cp,
             )
+
+            if not supports_hip_glm_dsa_prefill_cp(hf_config, cfg, cfg):
+                raise ValueError(
+                    "Prefill CP on HIP requires DeepseekV4ForCausalLM, or "
+                    "GlmMoeDsaForCausalLM on gfx950 with interleave, replicated "
+                    "KV, and a Triton/TileLang DSA prefill backend "
+                    f"(got architecture {model_arch!r}, strategy {cfg.cp_strategy!r})."
+                )
         if (
             cfg.enable_prefill_cp
             and model_arch == "DeepseekV32ForCausalLM"

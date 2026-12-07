@@ -2628,6 +2628,9 @@ class Envs:
     SGLANG_ROCM_MUSE_VERIFY_FULL_GQA = EnvBool(True)
     # Triton extend: DFlash draft block (8 x 8 heads, 1 KV head, HD128) split-KV.
     SGLANG_ROCM_MUSE_DFLASH_SPLITKV = EnvBool(True)
+    # On a gfx950 dense block drafter with exclusively sliding layers, build
+    # only the window indices for TARGET_VERIFY, not the unread full prefix.
+    SGLANG_ROCM_BLOCK_DRAFT_WINDOW_INDICES_ONLY = EnvBool(False)
     # DFlash draft grouped conv: kernel projection on the row-major split-K GEMM with its partials summed inside
     # the input conv kernel; the output conv runs inside the next residual add + RMSNorm.
     SGLANG_ROCM_MUSE_DFLASH_FUSED_CONV = EnvBool(True)

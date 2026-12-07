@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import sys
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -68,6 +69,7 @@ from sglang.srt.utils import (
     use_gfx115_kernels,
 )
 
+logger = logging.getLogger(__name__)
 _is_cuda = is_cuda()
 _is_hip = is_hip()
 _is_gfx942 = is_gfx942_supported()
@@ -406,6 +408,16 @@ class TritonAttnBackend(AttentionBackend):
         self.enable_deterministic = (
             get_exec().deterministic.enable_deterministic_inference
         )
+        if _is_hip and model_runner.is_draft_worker and not dllm_fa4 and is_gfx95_supported():
+            from sglang.srt.layers.attention.triton_draft_hip import (
+                window_only_block_verify,
+            )
+
+            if window_only_block_verify(self, model_runner):
+                self.verify_reads_window_kv_only = True
+                logger.info(
+                    "Triton draft block verify: packing only sliding-window KV indices"
+                )
 
         if self.enable_deterministic:
             # Fixed split tile size for batch invariance

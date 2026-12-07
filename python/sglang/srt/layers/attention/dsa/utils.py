@@ -23,6 +23,7 @@ from sglang.srt.model_executor.runner_backend_utils.tc_piecewise_cuda_graph impo
 )
 from sglang.srt.runtime_context import (
     get_disagg,
+    get_exec,
     get_memory,
     get_parallel,
     process_model_config,
@@ -202,6 +203,30 @@ def should_use_dsa_fused_topk(seed_dsa_topk_from_draft_extend: bool) -> bool:
     )
 
 
+def supports_hip_glm_dsa_prefill_cp(hf_config, parallel, kernel) -> bool:
+    """The replicated-KV ROCm MLA path. Used both at launch and by the worker."""
+    from sglang.kernels.arch import current_arch
+    from sglang.srt.arg_groups.model_override_base import attention_backends_of
+    from sglang.srt.configs.model_config import get_dsa_index_kpool, is_deepseek_dsa
+
+    if not (
+        hf_config.architectures[0] == "GlmMoeDsaForCausalLM"
+        and is_deepseek_dsa(hf_config)
+        and get_dsa_index_kpool(hf_config) == 1
+        and parallel.enable_prefill_cp
+        and parallel.attn_cp_size > 1
+        and parallel.cp_strategy == "interleave"
+        and parallel.cp_kv_layout is None
+        and not parallel.enable_dsa_cache_layer_split
+        and not parallel.enable_kv_cache_sharding
+        and attention_backends_of(kernel)[0] == "dsa"
+        and kernel.dsa_prefill_backend in ("triton", "tilelang")
+    ):
+        return False
+    hip = current_arch().hip
+    return hip is not None and hip.gcn_arch == "gfx950"
+
+
 def is_dsa_enable_prefill_cp():
     if is_musa():
         return False
@@ -214,7 +239,9 @@ def is_dsa_enable_prefill_cp():
 
     hf_config = process_model_config().hf_config
     if is_hip():
-        return is_deepseek_v4(hf_config)
+        return is_deepseek_v4(hf_config) or supports_hip_glm_dsa_prefill_cp(
+            hf_config, get_parallel(), get_exec().kernel
+        )
     return is_deepseek_dsa(hf_config) or is_deepseek_v4(hf_config)
 
 

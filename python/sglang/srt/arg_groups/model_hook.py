@@ -457,7 +457,11 @@ def handle_model_specific_adjustments(server_args: Any):
                 # TODO (Hubert): Put this back later
                 # server_args.enable_aiter_allreduce_fusion = True
 
-                if model_arch == "GlmMoeDsaForCausalLM":
+                # The fused all-reduce needs the full TP group, not CP shards.
+                # Don't inject a default that handle_context_parallelism rejects.
+                if model_arch == "GlmMoeDsaForCausalLM" and not (
+                    cfg.enable_prefill_cp and cfg.attn_cp_size > 1
+                ):
                     declare_resolution(
                         server_args,
                         "_handle_model_specific_adjustments",

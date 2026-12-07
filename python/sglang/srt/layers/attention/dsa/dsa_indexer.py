@@ -71,6 +71,7 @@ from sglang.srt.layers.attention.mqa_logits_utils import (
     mqa_logits_should_chunk,
     mqa_logits_static_budget_bytes,
 )
+from sglang.srt.layers.cp.interleave import is_interleave_extend
 from sglang.srt.layers.layernorm import LayerNorm, RMSNorm
 from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.model_executor.runner_backend_utils.breakable_cuda_graph.context import (
@@ -168,7 +169,7 @@ if _is_gfx95_supported:
 from sglang.srt.layers import deep_gemm_wrapper
 from sglang.srt.layers.attention.kv_shard_hooks import get_kv_shard_pool
 from sglang.srt.layers.cp.base import get_cp_strategy
-from sglang.srt.layers.cp.utils import is_cp_active
+from sglang.srt.layers.cp.utils import cp_live_store_rows, is_cp_active
 from sglang.srt.layers.dcp.layout import dsa_shards_index_k, get_dcp_lens
 from sglang.srt.layers.linear import ReplicatedLinear
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
@@ -2362,6 +2363,7 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
             or forward_batch.forward_mode.is_decode_or_idle()
         )
         x_meta = x[0] if isinstance(x, tuple) else x
+        hip_cp = _is_hip and is_interleave_extend(forward_batch)
 
         # Fast path: only compute and store k cache, skip all q and weights ops.
         # num_tokens (graph contract) slices to the unpadded count.
@@ -2392,7 +2394,13 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
             )
         else:
             key = self._get_k_bf16(x, positions)
-            if num_tokens is not None:
+            if hip_cp:
+                # Short prefill still needs every rank's post-RoPE index K,
+                # even if this layer doesn't compute any query logits.
+                key = get_cp_strategy().materialize_full_indexer_k_cache(
+                    key, forward_batch
+                )
+            elif num_tokens is not None:
                 assert num_tokens <= key.shape[0]
                 key = key[:num_tokens]
             self._store_index_k_cache(
@@ -2418,11 +2426,22 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
             device=x_meta.device,
         )
         raw_topk_result = metadata.topk_transform(dummy_logits, self.index_topk)
+        logical_rows = raw_topk_result.shape[0]
+        if hip_cp:
+            assert logical_rows <= x_meta.shape[0], "CP top-k metadata exceeds local Q"
         if topk_result is not None:
             # PCG/BCG: fill the valid prefix of the padded static buffer and
             # leave padded rows at the -1 sentinel.
-            topk_result[: raw_topk_result.shape[0]] = raw_topk_result
+            topk_result[:logical_rows] = raw_topk_result
+            if hip_cp:
+                topk_result[logical_rows:].fill_(-1)
             return None
+        if hip_cp and logical_rows < x_meta.shape[0]:
+            # Match ragged top-k's physical Q extent; no metadata/page table
+            # exists for a padding row.
+            raw_topk_result = torch.nn.functional.pad(
+                raw_topk_result, (0, 0, 0, x_meta.shape[0] - logical_rows), value=-1
+            )
         return raw_topk_result
 
     def _store_index_k_cache(
@@ -2445,6 +2464,10 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
 
         if out_cache_loc is None:
             out_cache_loc = forward_batch.out_cache_loc
+        if _is_hip and is_interleave_extend(forward_batch):
+            n = cp_live_store_rows(forward_batch, key.shape[0], "indexer K")
+            assert n <= out_cache_loc.shape[0], "CP indexer K has too few write slots"
+            key, out_cache_loc = key[:n], out_cache_loc[:n]
 
         pool = get_token_to_kv_pool()
         if hasattr(pool, "invalidate_index_buffer_for_layer"):
@@ -2515,7 +2538,8 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
             page_size = pool.index_page_size
             buf = pool.get_index_k_with_scale_buffer(layer_id=layer_id)
             kv_cache = buf.view(-1, page_size, 132).view(fp8_dtype)
-            out_loc = forward_batch.out_cache_loc
+            # The graph split (and short CP prefill) passes only live slots.
+            out_loc = out_cache_loc
             if dcp_size > 1:
                 out_loc = dsa_indexer_hip.dcp_local_store_loc(
                     forward_batch, layer_id, out_loc, dcp_size, dcp_rank
@@ -2654,7 +2678,7 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
             )
 
         # Optimization: fast path when skipping topk computation
-        if skip_logits_computation and (not self.dsa_enable_prefill_cp):
+        if skip_logits_computation and (not self.dsa_enable_prefill_cp or _is_hip):
             topk_result = self._forward_cuda_k_only(
                 x,
                 positions,

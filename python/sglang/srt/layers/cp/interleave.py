@@ -405,6 +405,10 @@ class InterleaveCPStrategy(ContextParallelStrategy):
         k_nope: Any,
         k_rope: Any,
     ) -> Any:
+        if k_nope.dtype in (torch.float8_e4m3fn, torch.float8_e4m3fnuz):
+            # The ROCm fused prologue already encoded both halves. Gather
+            # their bytes, including on the padded index_select path.
+            return self.all_gather_dsa_trtllm_fp8_kv(forward_batch, k_nope, k_rope)
         kv_lora_rank = k_nope.shape[-1]
         latent_cache = torch.cat([k_nope, k_rope], dim=-1).squeeze(1)
         full_latent = self.gather_kv_cache(
