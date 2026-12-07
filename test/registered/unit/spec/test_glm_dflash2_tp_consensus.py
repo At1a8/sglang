@@ -14,7 +14,8 @@ from sglang.srt.environ import envs
 from sglang.srt.managers.scheduler_components import batch_result_processor as results
 from sglang.srt.speculative import dflash_worker_v2 as df
 from sglang.srt.speculative.ragged_verify import RaggedVerifyMode
-from sglang.srt.speculative.spec_tp_sync import SpecTpSync, SpecTpSyncSite as Site
+from sglang.srt.speculative.spec_tp_sync import SpecTpSync
+from sglang.srt.speculative.spec_tp_sync import SpecTpSyncSite as Site
 from sglang.test.ci.ci_register import register_cpu_ci
 
 register_cpu_ci(est_time=10, suite="base-a-test-cpu")

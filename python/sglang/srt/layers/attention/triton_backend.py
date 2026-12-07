@@ -409,7 +409,12 @@ class TritonAttnBackend(AttentionBackend):
         self.enable_deterministic = (
             get_exec().deterministic.enable_deterministic_inference
         )
-        if _is_hip and model_runner.is_draft_worker and not dllm_fa4 and is_gfx95_supported():
+        if (
+            _is_hip
+            and model_runner.is_draft_worker
+            and not dllm_fa4
+            and is_gfx95_supported()
+        ):
             from sglang.srt.layers.attention.triton_draft_hip import (
                 window_only_block_verify,
             )

@@ -33,10 +33,8 @@ from sglang.srt.layers.dcp.metadata import DecodeContextParallelMetadata
 from sglang.srt.layers.layer_boundary.stage import StageBoundary
 from sglang.srt.layers.logits_processor import LogitsProcessor
 from sglang.srt.mem_cache import memory_pool as mem
-from sglang.srt.model_executor.forward_mode import (
-    CaptureHiddenMode as Capture,
-    ForwardMode as Mode,
-)
+from sglang.srt.model_executor.forward_mode import CaptureHiddenMode as Capture
+from sglang.srt.model_executor.forward_mode import ForwardMode as Mode
 from sglang.srt.models import deepseek_v2 as glm
 from sglang.srt.runtime_context import get_parallel, override_platform
 from sglang.srt.server_args import ServerArgs
@@ -642,6 +640,8 @@ class TestExternalBridgeRuntime(unittest.TestCase):
 
     def test_native_target_verify_uses_one_block_and_returns_to_dcp(self):
         from test_glm_dcp_prefill_interleave import _backend
+
+        from sglang.srt.hf_transformers import get_config
         from sglang.srt.speculative.dflash_utils import parse_dflash_draft_config
         from sglang.srt.speculative.draft_worker_common import (
             make_draft_block_spec_info,
@@ -650,7 +650,6 @@ class TestExternalBridgeRuntime(unittest.TestCase):
             get_dspark_sample_from_anchor,
             resolve_runtime_config,
         )
-        from sglang.srt.hf_transformers import get_config
 
         prefix = torch.tensor([255, 2047], dtype=torch.int32)
         reqs = torch.tensor([1, 0])

@@ -21,12 +21,23 @@ class TestDenseDraftVerifyIndices(unittest.TestCase):
             ("DFlash2DraftModel", SpeculativeAlgorithm.DFLASH, 6),
             ("DSparkDraftModel", SpeculativeAlgorithm.DSPARK, 3),
         ):
-            cfg = SimpleNamespace(architectures=[arch], num_hidden_layers=layers,
-                                  layer_types=["sliding_attention"] * layers)
-            runner = SimpleNamespace(is_draft_worker=True, spec_algorithm=algo,
-                                     model_config=SimpleNamespace(hf_config=cfg))
-            backend = SimpleNamespace(use_mla=False, dcp_size=1, enable_deterministic=False,
-                                      dllm_block_size=None, window_lengths={"full": 2047})
+            cfg = SimpleNamespace(
+                architectures=[arch],
+                num_hidden_layers=layers,
+                layer_types=["sliding_attention"] * layers,
+            )
+            runner = SimpleNamespace(
+                is_draft_worker=True,
+                spec_algorithm=algo,
+                model_config=SimpleNamespace(hf_config=cfg),
+            )
+            backend = SimpleNamespace(
+                use_mla=False,
+                dcp_size=1,
+                enable_deterministic=False,
+                dllm_block_size=None,
+                window_lengths={"full": 2047},
+            )
             flag = envs.SGLANG_ROCM_BLOCK_DRAFT_WINDOW_INDICES_ONLY
             with flag.override(False):
                 self.assertFalse(window_only_block_verify(backend, runner))
@@ -42,9 +53,16 @@ class TestDenseDraftVerifyIndices(unittest.TestCase):
                     (backend, "window_lengths", {}),
                     (backend, "dllm_block_size", 8),
                     (cfg, "layer_types", ["sliding_attention"] * (layers - 1)),
-                    (cfg, "layer_types", ["sliding_attention"] * (layers - 1) + ["full_attention"]),
+                    (
+                        cfg,
+                        "layer_types",
+                        ["sliding_attention"] * (layers - 1) + ["full_attention"],
+                    ),
                 ):
-                    with self.subTest(arch=arch, field=field), patch.object(obj, field, value):
+                    with (
+                        self.subTest(arch=arch, field=field),
+                        patch.object(obj, field, value),
+                    ):
                         self.assertFalse(window_only_block_verify(backend, runner))
 
     def test_graph_pack_elided_but_offsets_and_window_rail_unchanged(self):
@@ -61,10 +79,15 @@ class TestDenseDraftVerifyIndices(unittest.TestCase):
             b.qo_indptr = torch.zeros(3, dtype=torch.int32)
             b.kv_indptr = torch.zeros_like(b.qo_indptr)
             b.mask_indptr = torch.zeros_like(b.qo_indptr)
-            b.cuda_graph_kv_indices = torch.empty(sum(seq_lens.tolist()), dtype=torch.long)
+            b.cuda_graph_kv_indices = torch.empty(
+                sum(seq_lens.tolist()), dtype=torch.long
+            )
             b.runner_ids = Mock()
             b._window_rails = Mock()
-            with patch("sglang.srt.layers.attention.triton_backend.is_gfx95_supported", return_value=True):
+            with patch(
+                "sglang.srt.layers.attention.triton_backend.is_gfx95_supported",
+                return_value=True,
+            ):
                 qo, kv, mask, mask_indptr = b._update_target_verify_buffers(
                     None, 2, seq_lens, spec, reqs
                 )
@@ -72,7 +95,9 @@ class TestDenseDraftVerifyIndices(unittest.TestCase):
             self.assertTrue(torch.equal(b._window_rails.call_args.args[2], seq_lens))
             self.assertTrue(b._window_rails.call_args.kwargs["graph"])
             self.assertIsNone(mask)
-            self.assertEqual(b.runner_ids.pack_read_stream.call_count, int(not only_window))
+            self.assertEqual(
+                b.runner_ids.pack_read_stream.call_count, int(not only_window)
+            )
             values = (qo.tolist(), kv.tolist(), mask_indptr.tolist())
             if previous is not None:
                 self.assertEqual(values, previous)

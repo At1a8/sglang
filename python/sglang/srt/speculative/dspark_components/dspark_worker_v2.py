@@ -700,7 +700,8 @@ class DSparkWorkerV2(BaseSpecWorker):
         # Attention-DP pool sizing still needs the deployment's replica count.
         pool_context = (
             self._draft_context()
-            if self.draft_parallel_layout.disable_cp and not get_parallel().attn_dp_enabled
+            if self.draft_parallel_layout.disable_cp
+            and not get_parallel().attn_dp_enabled
             else nullcontext()
         )
         with pool_context:
