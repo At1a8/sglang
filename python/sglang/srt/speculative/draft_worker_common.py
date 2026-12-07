@@ -7,10 +7,8 @@ from typing import TYPE_CHECKING, Optional, Protocol
 import msgspec
 import torch
 
-from sglang.srt.arg_groups.choices import (
-    DFLASH_MLA_ONLY_DRAFT_BACKENDS,
-    DRAFT_ATTENTION_BACKEND_CHOICES,
-)
+from sglang.srt.arg_groups.choices import DRAFT_ATTENTION_BACKEND_CHOICES
+from sglang.srt.configs.attention_execution import block_draft_backend
 from sglang.srt.configs.load_config import _DEFAULT_LOAD_GROUP, LoadGroup
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers.tp_worker import TpModelWorker
@@ -52,23 +50,23 @@ def resolve_draft_worker_attention_backend(*, algo_label: Optional[str] = None) 
     draft_backend = get_spec().speculative_draft_attention_backend
     if draft_backend is None:
         draft_backend, _ = attention_backends()
-    if draft_backend is None:
-        return platform_fallback
-    if algo_label == "DFLASH" and draft_backend in DFLASH_MLA_ONLY_DRAFT_BACKENDS:
-        return draft_backend
-    if draft_backend not in DRAFT_ATTENTION_BACKEND_CHOICES:
-        fallback = platform_fallback
-        if algo_label is not None:
-            logger.warning(
-                "%s draft worker only supports attention_backend in %s for now, "
-                "but got %r. Falling back to '%s'.",
-                algo_label,
-                DRAFT_ATTENTION_BACKEND_CHOICES,
-                draft_backend,
-                fallback,
-            )
-        return fallback
-    return draft_backend
+    backend = block_draft_backend(
+        draft_backend, algo_label=algo_label, fallback=platform_fallback
+    )
+    if (
+        draft_backend is not None
+        and backend != draft_backend
+        and algo_label is not None
+    ):
+        logger.warning(
+            "%s draft worker only supports attention_backend in %s for now, "
+            "but got %r. Falling back to '%s'.",
+            algo_label,
+            DRAFT_ATTENTION_BACKEND_CHOICES,
+            draft_backend,
+            backend,
+        )
+    return backend
 
 
 def build_draft_tp_worker(

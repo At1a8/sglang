@@ -148,18 +148,46 @@ def _validate_dsa_dcp_prefill_cp(cfg, hf) -> None:
             f"{flag} requires native static DCP KV, FP8/64-token pages, fused v2 top-k, "
             "eager Triton DSA prefill, no HiCache, PD, LoRA or mixed chunks."
         )
+    # External block widths are checkpoint defaults; at this point neither the
+    # checkpoint nor its native algorithm handler has resolved the verify width.
+    # Reject incompatible explicit input before the generic handler can coerce
+    # top-k or fall back from a named draft backend. The final gate is mandatory.
+    algo = (cfg.speculative_algorithm or "").upper()
+    if algo in ("DFLASH", "DSPARK"):
+        if (
+            cfg.speculative_num_steps not in (None, 1)
+            or cfg.speculative_eagle_topk not in (None, 1)
+            or cfg.speculative_adaptive
+            or (getattr(hf, "hidden_size", None), getattr(hf, "vocab_size", None))
+            != (6144, 154880)
+            or cfg.speculative_draft_attention_backend not in (None, "triton")
+            or cfg.speculative_draft_model_path == cfg.model_path
+            or (algo == "DFLASH" and not cfg.speculative_draft_model_path)
+        ):
+            raise ValueError(
+                f"{flag} needs a separate dense block draft, one step/top-k 1 and Triton."
+            )
+        return
     if not (
-        cfg.speculative_algorithm == "EAGLE"
+        algo in ("EAGLE", "NEXTN")
         and cfg.speculative_draft_model_path in (None, cfg.model_path)
+        and cfg.speculative_num_steps in (None, 5)
+        and cfg.speculative_eagle_topk in (None, 1)
+        and cfg.speculative_num_draft_tokens in (None, 6)
+        # EAGLE only autoselects the whole tuple or derives width from
+        # explicit steps and top-k. Do not repair a partial tuple ourselves.
         and (
-            cfg.speculative_num_steps,
-            cfg.speculative_eagle_topk,
-            cfg.speculative_num_draft_tokens,
+            (cfg.speculative_num_steps, cfg.speculative_eagle_topk) == (5, 1)
+            or (
+                cfg.speculative_num_steps,
+                cfg.speculative_eagle_topk,
+                cfg.speculative_num_draft_tokens,
+            )
+            == (None, None, None)
         )
-        == (5, 1, 6)
     ):
         raise ValueError(
-            f"{flag} is integrated only with native GLM MTP (EAGLE 5/1/6)."
+            f"{flag} needs native GLM MTP (EAGLE 5/1/6) or a qualified external block draft."
         )
 
 

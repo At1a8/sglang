@@ -3644,9 +3644,35 @@ class DeepseekV2ForCausalLM(nn.Module, DeepseekV2WeightLoaderMixin):
             hidden_states, aux_hidden_states = hidden_states
 
         if self.pp_group.is_last_rank:
-            return self.logits_processor(
+            result = self.logits_processor(
                 input_ids, hidden_states, self.lm_head, forward_batch, aux_hidden_states
             )
+            live = getattr(
+                getattr(forward_batch, "attn_dcp_metadata", None),
+                "dsa_external_aux_rows",
+                None,
+            )
+            if live is not None:
+                from sglang.srt.layers.attention.dsa.dsa_dcp_interleave import (
+                    finish_external_prefill_aux,
+                    is_target_prefill,
+                )
+
+                if is_target_prefill(
+                    forward_batch, target_enabled=True, external_aux=True
+                ):
+                    return finish_external_prefill_aux(
+                        result,
+                        live_rows=live,
+                        physical_rows=max(
+                            0 if input_ids is None else input_ids.shape[0],
+                            hidden_states.shape[0],
+                            (live + 3) // 4 * 4,
+                        ),
+                        hidden_size=hidden_states.shape[-1],
+                        layer_count=len(self.model.layers_to_capture),
+                    )
+            return result
         else:
             return hidden_states
 

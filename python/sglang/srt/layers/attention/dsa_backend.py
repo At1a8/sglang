@@ -831,6 +831,7 @@ class DeepseekSparseAttnBackend(
     _multi_ctas_kv_counter_buffer: Optional[torch.Tensor] = None
     draft_decode_len: int = 0
     dcp_prefill_cp4: bool = False
+    dcp_external_aux: bool = False
     _logged_dcp_prefill_cp4: bool = False
 
     def _call_flash_mla_sparse_fwd_small_heads(self, *args):
@@ -901,6 +902,7 @@ class DeepseekSparseAttnBackend(
             and not model_runner.is_draft_worker
         )
         if self.dcp_prefill_cp4:
+            self.dcp_external_aux = model_runner.spec_algorithm.is_dflash_family()
             p = get_parallel()
             if not (
                 _IS_GFX95
@@ -2010,7 +2012,11 @@ class DeepseekSparseAttnBackend(
         ):
             # A re-plan or a NextN EXTEND may receive the target batch's marker.
             forward_batch.attn_dcp_metadata = None
-        if is_target_prefill(forward_batch, target_enabled=self.dcp_prefill_cp4):
+        if is_target_prefill(
+            forward_batch,
+            target_enabled=self.dcp_prefill_cp4,
+            external_aux=self.dcp_external_aux,
+        ):
             assert not self.use_mha and self.use_fused_topk
             assert (
                 forward_batch.attn_dcp_metadata is None
@@ -2026,7 +2032,10 @@ class DeepseekSparseAttnBackend(
             # Do not let the model allocate/gather a second prefix scratch or
             # all-gather Q/do an LSE merge for a complete-KV, token-owner result.
             forward_batch.attn_dcp_metadata = DecodeContextParallelMetadata(
-                dsa_interleave_prefill=True
+                dsa_interleave_prefill=True,
+                dsa_external_aux_rows=dcp_interleave.live
+                if self.dcp_external_aux
+                else None,
             )
         elif (
             _is_hip

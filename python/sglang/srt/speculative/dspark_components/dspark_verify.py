@@ -403,7 +403,22 @@ class TargetVerifyExecutor:
         hidden = logits_output.hidden_states
         if hidden is None:
             raise RuntimeError("DSpark verify requires target hidden states, got None.")
-        hidden = hidden.view(bs, self.verify_num_draft_tokens, -1)
+        # A `view(bs, width, -1)` can silently turn a wrong *row count* into
+        # a different feature width. Dense verify owns exactly bs*width rows;
+        # alignment padding is a tail, never another token's features.
+        n = bs * self.verify_num_draft_tokens
+        if (
+            hidden.ndim != 2
+            or hidden.shape[0] < n
+            or commit_lens.shape != (bs,)
+            or verify_window.verify_cache_loc_2d.shape
+            != (bs, self.verify_num_draft_tokens)
+            or verify_window.positions_2d.shape != (bs, self.verify_num_draft_tokens)
+        ):
+            raise ValueError(
+                "DSpark commit requires complete target verify rows, positions and widened slots."
+            )
+        hidden = hidden[:n]
         state_slot = None
         if self.kv_injector.swa_ring_size is not None:
             # A SWA ring needs the per-token draft req slot to address it
@@ -416,7 +431,7 @@ class TargetVerifyExecutor:
             )
         cache_loc = self.kv_injector.ids_for(verify_window.iteration_ids)
         self.kv_injector.inject_target_hidden(
-            target_hidden=hidden.reshape(-1, hidden.shape[-1]),
+            target_hidden=hidden,
             cache_loc=cache_loc,
             cache_loc_2d=cache_loc.view(verify_window.verify_cache_loc_2d.shape),
             positions=verify_window.positions_2d.reshape(-1),

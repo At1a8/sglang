@@ -43,6 +43,9 @@ class DecodeContextParallelMetadata:
     # Target-only head/row transpose. The backend gathers committed native KV
     # pages after the layer's store; there is no pre-RoPE prefix/extend buffer.
     dsa_interleave_prefill: bool = False
+    # Present only for an external draft's real target FULL EXTEND, never for
+    # verify, warmup/LAST, draft rows, or the native MTP path.
+    dsa_external_aux_rows: Optional[int] = None
 
 
 def is_dsa_dcp_gathered_prefill(

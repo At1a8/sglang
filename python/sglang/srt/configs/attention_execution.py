@@ -6,6 +6,18 @@ if TYPE_CHECKING:
     from sglang.srt.configs.model_config import ModelConfig
 
 
+def block_draft_backend(requested, *, algo_label, fallback):
+    """Same selection before and after publication of the worker config."""
+    from sglang.srt.arg_groups.choices import (
+        DFLASH_MLA_ONLY_DRAFT_BACKENDS,
+        DRAFT_ATTENTION_BACKEND_CHOICES,
+    )
+
+    if algo_label == "DFLASH" and requested in DFLASH_MLA_ONLY_DRAFT_BACKENDS:
+        return requested
+    return requested if requested in DRAFT_ATTENTION_BACKEND_CHOICES else fallback
+
+
 def attention_dcp_size(
     *,
     backend: str,

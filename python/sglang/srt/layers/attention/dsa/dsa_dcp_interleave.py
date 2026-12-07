@@ -11,10 +11,12 @@ from dataclasses import dataclass
 
 import torch
 
-from sglang.srt.model_executor.forward_mode import ForwardMode
+from sglang.srt.model_executor.forward_mode import CaptureHiddenMode, ForwardMode
 
 
-def is_target_prefill(batch, *, target_enabled: bool) -> bool:
+def is_target_prefill(
+    batch, *, target_enabled: bool, external_aux: bool = False
+) -> bool:
     return (
         target_enabled
         and batch.forward_mode == ForwardMode.EXTEND
@@ -22,8 +24,32 @@ def is_target_prefill(batch, *, target_enabled: bool) -> bool:
         and getattr(batch, "_original_forward_mode", None) in (None, ForwardMode.EXTEND)
         and getattr(batch, "actual_forward_mode", None) in (None, ForwardMode.EXTEND)
         and not batch.eager_mixed_as_extend
+        and (not external_aux or batch.capture_hidden_mode == CaptureHiddenMode.FULL)
         and sum(batch.extend_seq_lens_cpu) >= 4
     )
+
+
+def finish_external_prefill_aux(
+    result, *, live_rows, physical_rows, hidden_size, layer_count
+):
+    """The inverse CP transpose and ordinary TP layer boundaries have already
+    restored global token order. No CP gather here: only drop TP tail padding.
+    Never substitute the last hidden state or a pruned/local capture for FULL.
+    """
+    aux = result.hidden_states
+    if (
+        aux is None
+        or aux.ndim != 2
+        or not (0 < live_rows <= aux.shape[0] <= physical_rows)
+        or layer_count <= 0
+        or aux.shape[1] != layer_count * hidden_size
+        or result.hidden_states_token_indices is not None
+    ):
+        raise ValueError(
+            f"DCP4 block draft needs {live_rows} global FULL prefill rows and {layer_count} aux features."
+        )
+    result.hidden_states = aux[:live_rows]
+    return result
 
 
 def _per_rank(end, rank, width):

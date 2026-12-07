@@ -2400,8 +2400,6 @@ class DFlashWorkerV2(BaseSpecWorker):
         """
         if target_hidden is None:
             raise RuntimeError("DFLASH missing target hidden context features.")
-        if target_hidden.numel() == 0:
-            return
         if target_hidden.ndim != 2:
             raise ValueError(
                 "DFLASH target_hidden must be 2D, "
@@ -2458,6 +2456,15 @@ class DFlashWorkerV2(BaseSpecWorker):
                 raise ValueError(
                     "DFLASH cache_loc_2d requires commit_lens for prefix-valid writes."
                 )
+            if commit_lens.ndim != 1 or cache_loc_2d.shape != (
+                commit_lens.numel(),
+                self.block_size,
+            ):
+                raise ValueError(
+                    "DFLASH commit slots must be [requests, target verify width]."
+                )
+        if num_tokens == 0:
+            return
 
         if swa_cache_loc is not None and swa_cache_loc.shape != cache_loc.shape:
             raise ValueError(
@@ -2517,11 +2524,6 @@ class DFlashWorkerV2(BaseSpecWorker):
 
             if cache_loc_2d is not None:
                 bs = int(commit_lens.shape[0])
-                if int(cache_loc_2d.shape[0]) != bs:
-                    raise ValueError(
-                        "DFLASH cache_loc_2d batch size mismatch: "
-                        f"cache_loc_2d={tuple(cache_loc_2d.shape)}, commit_lens={tuple(commit_lens.shape)}."
-                    )
                 if bs == 0:
                     return
                 if self._use_fused_kv_materialize and self._fused_kv_helper is not None:
@@ -3185,6 +3187,30 @@ class DFlashWorkerV2(BaseSpecWorker):
     ) -> DFlashDraftInputV2:
         return make_draft_input_v2(bonus_tokens=bonus_tokens, new_seq_lens=new_seq_lens)
 
+    def _prepare_static_target_verify(self, batch, draft_input, verify_input):
+        defer = get_parallel().attn_dp_enabled
+        if get_parallel().enable_dsa_dcp_prefill_cp:
+            # GLM DSA expands both the device frontier and the host page-table
+            # bound by verify width. The generic DFLASH host adjustment below
+            # would add the same block twice (including eager graph misses).
+            verify_input.live_seq_lens_cpu = batch.seq_lens_cpu
+            return verify_input.prepare_for_verify(
+                batch, self.target_worker, defer_metadata_init=defer
+            )
+        lens, total = batch.seq_lens_cpu, batch.seq_lens_sum
+        try:
+            if lens is not None:
+                batch.seq_lens_cpu = lens + verify_input.draft_token_num
+                batch.seq_lens_sum = int(batch.seq_lens_cpu.sum())
+            elif draft_input.nxt_kv_lens_cpu is not None:
+                batch.seq_lens_cpu = draft_input.nxt_kv_lens_cpu
+                batch.seq_lens_sum = int(draft_input.nxt_kv_lens_sum)
+            return verify_input.prepare_for_verify(
+                batch, self.target_worker, defer_metadata_init=defer
+            )
+        finally:
+            batch.seq_lens_cpu, batch.seq_lens_sum = lens, total
+
     def forward_batch_generation(
         self,
         batch: ScheduleBatch,
@@ -3835,24 +3861,9 @@ class DFlashWorkerV2(BaseSpecWorker):
             routed_experts_output = indexer_topk_output = None
             kv_weight_version_record = None
         else:
-            seq_lens_cpu_backup = batch.seq_lens_cpu
-            seq_lens_sum_backup = batch.seq_lens_sum
-            if seq_lens_cpu_backup is not None:
-                # Verify host bound = committed prefix + one verify block (matches draft).
-                verify_host_seq_lens = seq_lens_cpu_backup + block_size
-                batch.seq_lens_cpu = verify_host_seq_lens
-                batch.seq_lens_sum = int(verify_host_seq_lens.sum())
-            elif draft_input.nxt_kv_lens_cpu is not None:
-                batch.seq_lens_cpu = draft_input.nxt_kv_lens_cpu
-                batch.seq_lens_sum = int(draft_input.nxt_kv_lens_sum)
-
-            verify_forward_batch, _ = verify_input.prepare_for_verify(
-                batch,
-                self.target_worker,
-                defer_metadata_init=get_parallel().attn_dp_enabled,
+            verify_forward_batch, _ = self._prepare_static_target_verify(
+                batch, draft_input, verify_input
             )
-            batch.seq_lens_cpu = seq_lens_cpu_backup
-            batch.seq_lens_sum = seq_lens_sum_backup
 
             # Mixed-round guard: an extend rank's raw counts disagree with the
             # verify batch's spec-scaled counts on the DP-gather layout; run

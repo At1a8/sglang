@@ -309,6 +309,26 @@ def handle_speculative_decoding(server_args: ServerArgs) -> None:
             # stash on that instead.
             algo.handle_server_args(server_args)
 
+    if getattr(cfg, "enable_dsa_dcp_prefill_cp", False):
+        if cfg.speculative_algorithm == "EAGLE":
+            if (
+                cfg.speculative_draft_model_path != cfg.model_path
+                or (
+                    cfg.speculative_num_steps,
+                    cfg.speculative_eagle_topk,
+                    cfg.speculative_num_draft_tokens,
+                )
+                != (5, 1, 6)
+                or cfg.speculative_adaptive
+            ):
+                raise ValueError("DSA DCP4/PCP4 requires native fixed EAGLE MTP 5/1/6.")
+        else:
+            from sglang.srt.arg_groups.glm_dcp_block_draft import (
+                validate_resolved_block_draft,
+            )
+
+            validate_resolved_block_draft(server_args)
+
 
 def _handle_dflash(server_args: ServerArgs) -> None:
     cfg = resolving_view(server_args)
