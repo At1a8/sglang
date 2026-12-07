@@ -209,6 +209,26 @@ def _unit_scale_on_hip(scale):
     return 1.0 if scale is None and is_hip() else scale
 
 
+def _glm_dflash2_tp_defaults(runner, group):
+    """Keep the real verify inputs and decisions coherent on the affected quartet."""
+    if not (
+        group.world_size == 4
+        and is_gfx95_supported()
+        and get_parallel().attn_dp_size == get_parallel().pp_size == 1
+        and runner.model_config.hf_config.architectures == ["GlmMoeDsaForCausalLM"]
+        and runner.spec_aux_config.draft_model_config.hf_config.architectures
+        == ["DFlash2DraftModel"]
+        and read_ragged_verify_mode() is RaggedVerifyMode.STATIC
+    ):
+        return ()
+    return (
+        SpecTpSyncSite.DFLASH_TARGET,  # prefill -> first draft anchor
+        SpecTpSyncSite.DFLASH_PROPOSAL,  # tokens passed to the target
+        SpecTpSyncSite.DFLASH_ACCEPT_GREEDY,  # argmax before the prefix comparison
+        SpecTpSyncSite.DFLASH_SELECTOR,  # sampled accept length and bonus
+    )
+
+
 class _DflashDraftSampler:
     """Capture-safe greedy argmax over the target LM head, run inside the draft
     cuda graph so the draft sampling is captured and counted in fwd_occupancy.
@@ -600,7 +620,10 @@ class DFlashWorkerV2(BaseSpecWorker):
         self._full_embed_gpu: Optional[torch.Tensor] = None
         # Under dp attention, peer DP ranks run different (idle) paths, so
         # spec broadcasts must stay within the attn-TP group.
-        self._tp_sync = SpecTpSync(get_dp_tp_group())
+        group = get_dp_tp_group()
+        self._tp_sync = SpecTpSync(
+            group, extra_defaults=_glm_dflash2_tp_defaults(self.model_runner, group)
+        )
         check_simulate_acc_token_mode()
         # The forced lengths overwrite accept_len after its broadcast, so every rank
         # draws them from the same server-seeded stream.
@@ -2058,6 +2081,30 @@ class DFlashWorkerV2(BaseSpecWorker):
                 greedy_mask=greedy_mask,
             )
         return tokens.view(bs, num_pred)
+
+    def _sync_selector_verify_inputs(self, draft_tokens):
+        site = SpecTpSyncSite.DFLASH_PROPOSAL
+        if not self._tp_sync.enabled(site):
+            return
+        # Never verify different token IDs across head/weight shards. The
+        # sampler graph and the eager fallback join here, outside graph replay.
+        self._tp_sync.sync(site, draft_tokens)
+        if self._selector_sample is not None:
+            ids, q = self._selector_sample
+            # Use rank zero's actual proposal law, including its walked path.
+            # IDs are int64; probabilities stay in their original float dtype.
+            self._selector_sample = (
+                self._tp_sync.sync(site, ids.contiguous()),
+                self._tp_sync.sync(site, q.contiguous()),
+            )
+        if self._draft_feature is not None:
+            # Explicit 'all' can also select this site on a ragged deployment.
+            self._draft_feature = self._tp_sync.sync(
+                site, self._draft_feature.contiguous()
+            )
+            self._draft_confidence = self._tp_sync.sync(
+                site, self._draft_confidence.contiguous()
+            )
 
     def _selector_sampling_accept(
         self,
@@ -3810,6 +3857,8 @@ class DFlashWorkerV2(BaseSpecWorker):
             draft_tokens[:, 0].copy_(block_ids[:, 0])
             draft_tokens[:, 1:].copy_(draft_next)
 
+        if self.selector is not None:
+            self._sync_selector_verify_inputs(draft_tokens)
         verify = self.target_worker.model_runner.sampling_pipeline.bind_verify(
             batch, VerifyRows.block(draft_tokens)
         )

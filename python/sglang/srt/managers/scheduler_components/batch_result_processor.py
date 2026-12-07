@@ -45,6 +45,7 @@ from sglang.srt.runtime_context import (
     get_exec,
     get_memory,
     get_observability,
+    get_parallel,
     mamba_track_grid,
 )
 from sglang.srt.sampling.sampling_params import (
@@ -53,6 +54,7 @@ from sglang.srt.sampling.sampling_params import (
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
 from sglang.srt.state_capturer.indexer_topk import get_global_indexer_capturer
 from sglang.srt.state_capturer.routed_experts import get_global_experts_capturer
+from sglang.srt.utils import rank_consensus_checker
 
 if TYPE_CHECKING:
     from sglang.srt.beam_search.coordinator import BeamCoordinator
@@ -980,6 +982,26 @@ class SchedulerBatchResultProcessor:
         self.metrics_reporter.snapshot_spec_decode_metrics(batch, result)
 
         accept_lens = result.accept_lens_cpu
+        if (
+            rank_consensus_checker.enabled()
+            and batch.spec_algorithm.is_dflash()
+            and get_parallel().attn_dp_size == get_parallel().pp_size == 1
+        ):
+            # Compare what the host actually commits after D2H, including row
+            # identity, rather than a GPU buffer which may already be reused.
+            rank_consensus_checker.assert_same(
+                "DFLASH host commit: %s",
+                [
+                    (r.rid, len(r.output_ids), live, n, ids)
+                    for r, live, n, ids in zip(
+                        batch.reqs,
+                        still_in_batch_rows,
+                        accept_lens,
+                        output_ids,
+                        strict=True,
+                    )
+                ],
+            )
         num_non_draft = result.num_non_draft_tokens_per_req
         result.num_correct_drafts_per_req_cpu = [
             length - num_non_draft for length in accept_lens

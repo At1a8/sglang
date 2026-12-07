@@ -33,6 +33,7 @@ class SpecTpSyncSite(IntEnum):
     DFLASH_ACCEPT_SAMPLE = 14
     DFLASH_ACCEPT_GREEDY = 15
     DFLASH_TARGET = 16
+    DFLASH_PROPOSAL = 20  # the selector's actual block and its proposal law
 
     DFLY_ACCEPT_GREEDY = 18
     DFLY_ACCEPT_SAMPLE = 19
@@ -51,6 +52,7 @@ _RNG = frozenset(
     {
         SpecTpSyncSite.DSPARK_ACCEPT_SAMPLE,
         SpecTpSyncSite.DSPARK_TARGET,
+        SpecTpSyncSite.DFLASH_PROPOSAL,
         SpecTpSyncSite.DFLASH_SELECTOR,
         SpecTpSyncSite.DFLASH_ACCEPT_SAMPLE,
         SpecTpSyncSite.DFLASH_TARGET,
@@ -124,13 +126,15 @@ def parse_spec_tp_sync(spec: str) -> frozenset[SpecTpSyncSite]:
 class SpecTpSync:
     """Broadcasts a speculative decision from rank 0 to its TP group."""
 
-    def __init__(self, tp_group) -> None:
+    def __init__(self, tp_group, *, extra_defaults=()) -> None:
         self._tp_group = tp_group
         # Parsed even on a single rank so a typo fails on every deployment.
         sites = parse_spec_tp_sync(envs.SGLANG_SPEC_TP_SYNC.get())
+        if not envs.SGLANG_SPEC_TP_SYNC.is_set():
+            sites = sites.union(extra_defaults)
         self._sites = sites if tp_group.world_size > 1 else frozenset()
         if (
-            envs.SGLANG_SPEC_TP_SYNC.is_set()
+            (envs.SGLANG_SPEC_TP_SYNC.is_set() or extra_defaults)
             and tp_group.world_size > 1
             and tp_group.rank_in_group == 0
         ):
