@@ -169,6 +169,7 @@ class DeepseekMHARocmForwardMixin:
         kv_a, _ = latent_cache.split([self.kv_lora_rank, self.qk_rope_head_dim], dim=-1)
         latent_cache = latent_cache.unsqueeze(1)
 
+        kv_a_quanted = None
         if _use_aiter_gfx95 and _is_block_scale_fp8(self.kv_b_proj):
             emit_transposed_scale = emit_transposed_bpreshuffle_scale(
                 kv_a.shape[0],
@@ -224,6 +225,11 @@ class DeepseekMHARocmForwardMixin:
             forward_batch.mha_one_shot
             and sum(forward_batch.extend_prefix_lens_cpu) != 0
         ):
+            # The fused RMSNorm tuple covers only this extend. One-shot K/V
+            # below replaces kv_a and k_pe with *all* rows in request order.
+            # Let the block-FP8 linear quantize that full latent itself; the
+            # cached latent is already normalized, so do not RMSNorm it again.
+            kv_a_quanted = None
             if (
                 self.use_dsa
                 and self.kv_cache_dtype == "fp8_e4m3"
@@ -266,10 +272,7 @@ class DeepseekMHARocmForwardMixin:
                 )
             )[0]
         else:
-            if _use_aiter_gfx95 and _is_block_scale_fp8(self.kv_b_proj):
-                kv = self.kv_b_proj(kv_a_quanted)[0]
-            else:
-                kv = self.kv_b_proj(kv_a)[0]
+            kv = self.kv_b_proj(kv_a if kv_a_quanted is None else kv_a_quanted)[0]
             kv = kv.view(
                 -1, self.num_local_heads, self.qk_nope_head_dim + self.v_head_dim
             )
