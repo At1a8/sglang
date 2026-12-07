@@ -135,6 +135,14 @@ class TargetHiddenKvInjector:
     ) -> None:
         if token_indices is not None:
             placement = placement.select(token_indices)
+        # A CP prefill must return the aux rows in global token order. Padding
+        # at the tail is fine; a local shard cannot initialize the whole prefix.
+        n = placement.positions.numel()
+        if target_hidden.shape[0] < n:
+            raise ValueError(
+                f"DSpark prefill received {target_hidden.shape[0]} target hidden "
+                f"rows for {n} draft KV positions"
+            )
         self._inject(
             target_hidden=target_hidden,
             cache_loc=placement.cache_loc,

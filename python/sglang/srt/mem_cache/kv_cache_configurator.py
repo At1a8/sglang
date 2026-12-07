@@ -1433,6 +1433,7 @@ class KVCacheConfigurator:
                 dcp_size=get_parallel().attn_dcp_size,
                 is_draft_worker=True,
                 is_dspark=self.spec_algorithm.is_dspark(),
+                is_dflash=self.spec_algorithm.is_dflash(),
                 is_hip=_is_hip,
             )
             for backend in draft_backends

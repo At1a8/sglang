@@ -210,7 +210,10 @@ class DSparkWorkerV2(BaseSpecWorker):
                 target_worker.model_runner.spec_aux_config.draft_model_config,
                 spec_algorithm=target_worker.model_runner.spec_algorithm,
                 dspark_is_moe=self._draft_is_moe,
-            )
+            ),
+            # A dense ROCm draft consumes the target's already-gathered aux
+            # rows. Its QKV weights, backend, and private cache all use full TP.
+            collapse_cp=is_hip() and not self._draft_is_moe,
         )
         self._is_pd_prefill = get_disagg().disaggregation_mode == "prefill"
         self._decode_graph_allowed = (
@@ -692,12 +695,21 @@ class DSparkWorkerV2(BaseSpecWorker):
     ):
         if not self._hosts_draft:
             return
-        self._draft_worker.alloc_memory_pool(
-            memory_pool_config=memory_pool_config,
-            req_to_token_pool=req_to_token_pool,
-            token_to_kv_pool_allocator=token_to_kv_pool_allocator,
-            sampling_params_pool=sampling_params_pool,
+        # Under prefill CP the target's attention TP is narrower than the
+        # draft's. Allocate the same head shards the model actually writes.
+        # Attention-DP pool sizing still needs the deployment's replica count.
+        pool_context = (
+            self._draft_context()
+            if self.draft_parallel_layout.disable_cp and not get_parallel().attn_dp_enabled
+            else nullcontext()
         )
+        with pool_context:
+            self._draft_worker.alloc_memory_pool(
+                memory_pool_config=memory_pool_config,
+                req_to_token_pool=req_to_token_pool,
+                token_to_kv_pool_allocator=token_to_kv_pool_allocator,
+                sampling_params_pool=sampling_params_pool,
+            )
         if self._static_epilogue_needs_draft_fold and not draft_folds_static_commit(
             draft_model=self.draft_model, kv_injector=self._kv_injector
         ):

@@ -319,6 +319,7 @@ class TritonAttnBackend(AttentionBackend):
             dcp_size=get_parallel().attn_dcp_size,
             is_draft_worker=model_runner.is_draft_worker,
             is_dspark=model_runner.spec_algorithm.is_dspark(),
+            is_dflash=model_runner.spec_algorithm.is_dflash(),
             is_hip=_is_hip,
         )
         self.dcp_rank = get_parallel().attn_dcp_rank if self.dcp_size > 1 else 0
