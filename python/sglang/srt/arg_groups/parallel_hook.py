@@ -70,6 +70,99 @@ def _boundary_parallelism_overrides(cfg, model_type: str, architecture: str) -> 
     return {}
 
 
+def _validate_dsa_dcp_prefill_cp(cfg, hf) -> None:
+    from sglang.kernels.arch import current_arch
+    from sglang.srt.arg_groups.model_override_base import attention_backends_of
+    from sglang.srt.configs.model_config import get_dsa_index_kpool
+
+    flag = "--enable-dsa-dcp-prefill-cp"
+    if (
+        not get_platform().is_hip
+        or getattr(current_arch().hip, "gcn_arch", None) != "gfx950"
+    ):
+        raise ValueError(f"{flag} requires ROCm gfx950.")
+    quant = getattr(hf, "quantization_config", None) or {}
+    if not (
+        hf.architectures == ["GlmMoeDsaForCausalLM"]
+        and quant.get("quant_method") == "quark"
+        and cfg.quantization in (None, "quark")
+        and (
+            hf.num_hidden_layers,
+            hf.num_attention_heads,
+            hf.kv_lora_rank,
+            hf.qk_nope_head_dim,
+            hf.qk_rope_head_dim,
+            hf.v_head_dim,
+            hf.index_n_heads,
+            hf.num_nextn_predict_layers,
+        )
+        == (78, 64, 512, 192, 64, 256, 32, 1)
+        and hf.index_topk == 2048
+        and get_dsa_index_kpool(hf) == 1
+    ):
+        raise ValueError(f"{flag} requires the 64-head GLM DSA Quark target.")
+    if not (
+        cfg.tp_size == cfg.ep_size == cfg.dcp_size == 4
+        and (
+            cfg.nnodes,
+            cfg.pp_size,
+            cfg.dp_size,
+            cfg.attn_dp_size,
+            cfg.moe_dp_size,
+            cfg.attn_cp_size,
+        )
+        == (1, 1, 1, 1, 1, 1)
+        and not cfg.enable_prefill_cp
+        and not cfg.enable_cp_decode_attn_tp
+        and cfg.cp_strategy is None
+        and cfg.cp_kv_layout is None
+    ):
+        raise ValueError(
+            f"{flag} needs a single TP4/EP4/DCP4 quartet, without model-wide CP or DP."
+        )
+    if not (
+        attention_backends_of(cfg) == ("dsa", "dsa")
+        and cfg.dsa_prefill_backend == cfg.dsa_decode_backend == "triton"
+        and cfg.kv_cache_dtype == "fp8_e4m3"
+        and cfg.page_size == 64
+        and cfg.dsa_topk_backend == "sgl-kernel"
+        and envs.SGLANG_DSA_FUSE_TOPK.get()
+        and envs.SGLANG_OPT_USE_TOPK_V2.get()
+        and cfg.cuda_graph_config.prefill.backend == Backend.DISABLED
+        and cfg.disaggregation_mode == "null"
+        and not any(
+            (
+                cfg.enable_hierarchical_cache,
+                cfg.enable_hisparse,
+                cfg.enable_unified_memory,
+                cfg.enable_kv_cache_sharding,
+                cfg.enable_dsa_cache_layer_split,
+                cfg.enable_dsa_fp4_indexer,
+                cfg.enable_two_batch_overlap,
+                cfg.enable_mixed_chunk,
+                cfg.enable_lora,
+            )
+        )
+    ):
+        raise ValueError(
+            f"{flag} requires native static DCP KV, FP8/64-token pages, fused v2 top-k, "
+            "eager Triton DSA prefill, no HiCache, PD, LoRA or mixed chunks."
+        )
+    if not (
+        cfg.speculative_algorithm == "EAGLE"
+        and cfg.speculative_draft_model_path in (None, cfg.model_path)
+        and (
+            cfg.speculative_num_steps,
+            cfg.speculative_eagle_topk,
+            cfg.speculative_num_draft_tokens,
+        )
+        == (5, 1, 6)
+    ):
+        raise ValueError(
+            f"{flag} is integrated only with native GLM MTP (EAGLE 5/1/6)."
+        )
+
+
 def handle_context_parallelism(server_args: Any):
     # Through the registry, not a bare call: an out-of-tree replacement of
     # `validate_prefill_cp_platform` registered at its own (earlier) pipeline
@@ -79,6 +172,12 @@ def handle_context_parallelism(server_args: Any):
     run_hook(validate_prefill_cp_platform, server_args)
 
     cfg = resolving_view(server_args)
+    if getattr(cfg, "enable_dsa_dcp_prefill_cp", False):
+        if parse_connector_type(cfg.model_path) == ConnectorType.INSTANCE:
+            raise ValueError(
+                "--enable-dsa-dcp-prefill-cp requires a local GLM model configuration."
+            )
+        _validate_dsa_dcp_prefill_cp(cfg, model_config_of(server_args).hf_config)
     if parse_connector_type(cfg.model_path) != ConnectorType.INSTANCE:
         model_config = model_config_of(server_args)
         hf_config = model_config.hf_config

@@ -82,6 +82,10 @@ from sglang.srt.layers.attention.dsa.dsa_dcp import (
     dcp_use_gathered_prefill,
     localize_dcp_page_table,
 )
+from sglang.srt.layers.attention.dsa.dsa_dcp_interleave import (
+    DsaDcpInterleavePlan,
+    is_target_prefill,
+)
 from sglang.srt.layers.attention.dsa.dsa_dcp_sharded import (
     dcp_gather_request_rows,
     init_dcp_candidate_all_gather,
@@ -130,7 +134,10 @@ from sglang.srt.layers.cp.utils import (
     cp_local_rope_positions,
     is_cp_active,
 )
-from sglang.srt.layers.dcp import is_dsa_dcp_gathered_prefill
+from sglang.srt.layers.dcp import (
+    DecodeContextParallelMetadata,
+    is_dsa_dcp_gathered_prefill,
+)
 from sglang.srt.layers.dcp.layout import (
     dsa_shards_index_k,
     filter_dcp_local_chunk_kv_indices,
@@ -474,6 +481,7 @@ class DSAMetadata:
     # ROCm DCP prefill: this batch attends the all-gathered prefix in
     # attn_dcp_metadata.dcp_kv_buffer; resolved once in init_forward_metadata.
     dcp_gathered_prefill: bool = False
+    dcp_interleave: Optional[DsaDcpInterleavePlan] = None
 
     # k_start and k_end in kv cache for each token.
     indexer_k_start_end: Optional[Tuple[torch.Tensor, torch.Tensor]] = None
@@ -822,6 +830,8 @@ class DeepseekSparseAttnBackend(
     # branch of __init__ allocates one.
     _multi_ctas_kv_counter_buffer: Optional[torch.Tensor] = None
     draft_decode_len: int = 0
+    dcp_prefill_cp4: bool = False
+    _logged_dcp_prefill_cp4: bool = False
 
     def _call_flash_mla_sparse_fwd_small_heads(self, *args):
         from sglang.kernels.ops.attention.flash_mla_interface import (
@@ -886,6 +896,27 @@ class DeepseekSparseAttnBackend(
         self.dsa_index_kpool = get_dsa_index_kpool(hf_config)
         self.physical_page_size = model_runner.page_size // self.dsa_index_kpool
         self.dsa_shards_index_k = dsa_shards_index_k()
+        self.dcp_prefill_cp4 = (
+            get_parallel().enable_dsa_dcp_prefill_cp
+            and not model_runner.is_draft_worker
+        )
+        if self.dcp_prefill_cp4:
+            p = get_parallel()
+            if not (
+                _IS_GFX95
+                and not self.dsa_shards_index_k
+                and p.attn_tp_size == p.attn_dcp_size == p.dcp_group.world_size == 4
+                and p.attn_tp_group.ranks == p.dcp_group.ranks
+                and p.attn_dcp_rank == p.attn_tp_rank == p.dcp_group.rank_in_group
+                and self.physical_page_size == 64
+                and not self.dsa_kv_cache_store_fp8
+                and model_runner.token_to_kv_pool.dtype == torch.float8_e4m3fn
+                and model_runner.token_to_kv_pool.kv_cache_dim == 576
+                and not getattr(model_runner.token_to_kv_pool, "dcp_replicated", False)
+            ):
+                raise ValueError(
+                    "DSA DCP prefill CP4 requires ordered identical TP/DCP ranks and raw FP8 GLM KV."
+                )
         if model_runner.is_draft_worker and not dsa_draft_shards_under_dcp(
             model_runner.model_config.hf_config, get_parallel().attn_dcp_size
         ):
@@ -1971,7 +2002,33 @@ class DeepseekSparseAttnBackend(
         # Re-plan only over this backend's own plan: another planner's metadata
         # (prepare_context_parallel_metadata_for_dcp) is not ours to replace.
         dcp_gathered_prefill = False
-        if (
+        dcp_interleave = None
+        if getattr(
+            getattr(forward_batch, "attn_dcp_metadata", None),
+            "dsa_interleave_prefill",
+            False,
+        ):
+            # A re-plan or a NextN EXTEND may receive the target batch's marker.
+            forward_batch.attn_dcp_metadata = None
+        if is_target_prefill(forward_batch, target_enabled=self.dcp_prefill_cp4):
+            assert not self.use_mha and self.use_fused_topk
+            assert (
+                forward_batch.attn_dcp_metadata is None
+                or is_dsa_dcp_gathered_prefill(forward_batch.attn_dcp_metadata)
+            )
+            dcp_interleave = DsaDcpInterleavePlan.build(
+                page_table,
+                forward_batch.seq_lens_cpu.tolist(),
+                forward_batch.extend_seq_lens_cpu,
+                self.physical_page_size,
+                self.attn_dcp_size,
+            )
+            # Do not let the model allocate/gather a second prefix scratch or
+            # all-gather Q/do an LSE merge for a complete-KV, token-owner result.
+            forward_batch.attn_dcp_metadata = DecodeContextParallelMetadata(
+                dsa_interleave_prefill=True
+            )
+        elif (
             _is_hip
             # The only mode the gathered route plans; a decode or draft batch
             # never reaches for the DCP width.
@@ -2045,6 +2102,7 @@ class DeepseekSparseAttnBackend(
                 forward_batch.forward_mode, seqlens_expanded
             ),
             dcp_gathered_prefill=dcp_gathered_prefill,
+            dcp_interleave=dcp_interleave,
         )
         metadata = self._init_kpool_metadata(
             metadata,
@@ -3020,6 +3078,38 @@ class DeepseekSparseAttnBackend(
             q_all = q.contiguous().view(-1, layer.tp_q_head_num, layer.head_dim)
             q_nope = q_all[:, :, : layer.v_head_dim]
             q_rope = q_all[:, :, layer.v_head_dim :]
+
+        if self.dcp_prefill_cp4 and metadata.dcp_interleave is not None:
+            from sglang.kernels.ops.attention.dsa.triton_sparse_mla import (
+                triton_sparse_mla_fwd,
+            )
+
+            assert (
+                dsa_impl == "triton" and not dcp_gathered and topk_indices is not None
+            )
+            group = get_parallel().dcp_group
+            plan = metadata.dcp_interleave
+            result = plan.attend(
+                q_nope,
+                q_rope,
+                kv_cache,
+                topk_indices,
+                group,
+                triton_sparse_mla_fwd,
+                layer.scaling,
+                layer.v_head_dim,
+            )
+            if not self._logged_dcp_prefill_cp4:
+                logger.info(
+                    "DSA interleave CP4 executed: DCP rank %d, rows=%d/%d, TP heads=%d, CP heads=%d",
+                    group.rank_in_group,
+                    len(range(group.rank_in_group, plan.live, 4)),
+                    plan.live,
+                    q_nope.shape[1],
+                    4 * q_nope.shape[1],
+                )
+                self._logged_dcp_prefill_cp4 = True
+            return result
 
         shared_topk_indices = topk_indices
         # NOTE(dark): here, we use page size = 1

@@ -1993,10 +1993,14 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
         token_to_batch_idx = metadata.get_token_to_batch_idx()
         q_offset = ks.shape[0]
         k_offset = kv_fp8.num_keys if self.fp4_index_k else k_fp8.shape[0]
+        interleave = getattr(
+            getattr(metadata, "attn_metadata", None), "dcp_interleave", None
+        )
         # Short contexts keep the dense path: with fewer than ~8 x topk keys the sampled filter keeps most keys
         # and loses to DeepGEMM logits + top-k (measured on B200 / B300).
         if (
             self.use_prefill_lite_topk
+            and interleave is None
             and max_seq_len >= 8 * self.index_topk
             and isinstance(metadata, DSAIndexerMetadata)
             and not metadata.force_unfused_topk
@@ -2021,12 +2025,32 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
             row_per, row_slot, row_lo, row_hi = dcp_split_rows(q_offset)
             # Gather in place unless the strides would spill past the real rows.
             if (
-                row_per * metadata.dcp_size != q_offset
+                interleave is not None
+                or row_per * metadata.dcp_size != q_offset
                 or not topk_result.is_contiguous()
             ):
                 topk_dst = topk_result.new_empty(
                     (row_per * metadata.dcp_size, topk_result.shape[1])
                 )
+            if interleave is not None:
+                # The public result stays full-row/widened-slot for GLM's
+                # shared-index layers and MTP. Only the scorer's Q rows and
+                # causal windows change owner; every rank retains all index K.
+                assert q_offset == interleave.live and metadata.dcp_size == 4
+                take = slice(get_parallel().attn_dcp_rank, q_offset, 4)
+                q_fp8, weights, ks, ke, seq_lens_expanded, token_to_batch_idx = (
+                    t[take].contiguous()
+                    for t in (
+                        q_fp8,
+                        weights,
+                        ks,
+                        ke,
+                        seq_lens_expanded,
+                        token_to_batch_idx,
+                    )
+                )
+                assert ks_cpu is None  # FP4 index K is not the GLM layout
+                row_lo, row_hi = 0, ks.numel()
         else:
             tp_split = self._indexer_tp_split(
                 forward_batch=forward_batch, q_offset=q_offset
@@ -2102,7 +2126,9 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
         if global_topk_offset is None:
             cu_seqlens_q_full = torch.ones(q_offset, dtype=torch.int32, device=device)
 
-        assert seq_lens_expanded.shape[0] == q_offset, (
+        assert seq_lens_expanded.shape[0] == (
+            row_hi if interleave is not None else q_offset
+        ), (
             f"seq_lens_expanded length mismatch: {seq_lens_expanded.shape[0]} != {q_offset}"
         )
         if global_topk_offset is not None:
@@ -2111,6 +2137,9 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
             )
 
         dst, dst_base = topk_dst, 0
+        if interleave is not None:
+            assert split and global_topk_offset is None  # fused PAGED widened slots
+            dst = topk_dst[row_slot : row_slot + row_per]
         if tp_split is not None:
             if _use_aiter_gfx95:
                 gather_buf, dst = dsa_indexer_hip.tp_split_topk_rows(
@@ -2195,7 +2224,12 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
 
         if split:
             dcp_all_gather_rows_(topk_dst, row_per, row_slot)
-            if topk_dst is not topk_result:
+            if interleave is not None:
+                ordered = topk_dst.view(4, row_per, -1).transpose(0, 1)
+                topk_result[:q_offset].copy_(
+                    ordered.reshape(-1, self.index_topk)[:q_offset]
+                )
+            elif topk_dst is not topk_result:
                 topk_result[:q_offset] = topk_dst[:q_offset]
         if tp_split is not None and _use_aiter_gfx95:
             dsa_indexer_hip.tp_split_gather_topk(

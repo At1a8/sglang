@@ -158,6 +158,12 @@ class Parallel(msgspec.Struct):
         bool,
         "Enable context parallelism for the prefill phase. Select the compute strategy with --cp-strategy.",
     ] = False
+    enable_dsa_dcp_prefill_cp: A[
+        bool,
+        "GLM-5.3 Quark/gfx950: interleave target prefill queries on the existing "
+        "TP4/DCP4 group. Keeps native TP weight shards and DCP storage/decoding; "
+        "not the model-wide --enable-prefill-cp topology.",
+    ] = False
     cp_strategy: A[
         Optional[str],
         Arg(

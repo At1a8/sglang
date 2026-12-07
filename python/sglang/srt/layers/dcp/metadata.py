@@ -40,6 +40,9 @@ class DecodeContextParallelMetadata:
     # Set by the ROCm DSA backend when this extend attends the all-gathered
     # prefix in dcp_kv_buffer instead of merging per-rank partials.
     dsa_gathered_prefill: bool = False
+    # Target-only head/row transpose. The backend gathers committed native KV
+    # pages after the layer's store; there is no pre-RoPE prefix/extend buffer.
+    dsa_interleave_prefill: bool = False
 
 
 def is_dsa_dcp_gathered_prefill(

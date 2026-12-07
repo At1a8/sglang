@@ -41,6 +41,7 @@ from sglang.srt.layers.logits_processor import get_in_autotune_dummy_run
 from sglang.srt.lora.utils import kv_b_lora_correction
 from sglang.srt.mem_cache.memory_pool import KVWriteLoc
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_executor.forward_mode import ForwardMode
 from sglang.srt.model_executor.forward_context import (
     get_attn_backend,
     get_token_to_kv_pool,
@@ -163,6 +164,15 @@ def _finish_absorb_output(module, attn_bmm_output, attention_output_gate, topk_i
     return output, topk_indices if module.next_skip_topk else None
 
 
+def _dcp_complete_prefill_kv(attn, batch) -> bool:
+    meta = batch.attn_dcp_metadata
+    return is_dsa_dcp_gathered_prefill(meta) or (
+        getattr(meta, "dsa_interleave_prefill", False)
+        and batch.forward_mode == ForwardMode.EXTEND
+        and not attn.is_nextn
+    )
+
+
 class DeepseekMLAForwardMixin:
     # Set by subclasses whose prepare_mla_qkv needs the absorbed query
     # materialized: disables deferred BMM fusion and born-FP8 query packing.
@@ -203,7 +213,7 @@ class DeepseekMLAForwardMixin:
                 self.use_dsa
                 and mode.is_extend()
                 and not dsa_shards_index_k()
-                and not is_dsa_dcp_gathered_prefill(forward_batch.attn_dcp_metadata)
+                and not _dcp_complete_prefill_kv(self, forward_batch)
             )
         )
 
@@ -224,7 +234,7 @@ class DeepseekMLAForwardMixin:
             self.use_dsa
             and _is_hip
             and mode.is_extend(include_draft_extend_v2=True)
-            and not is_dsa_dcp_gathered_prefill(forward_batch.attn_dcp_metadata)
+            and not _dcp_complete_prefill_kv(self, forward_batch)
             and not (_is_gfx95_supported and dsa_shards_index_k())
         )
 
